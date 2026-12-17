@@ -463,6 +463,7 @@ fn emitLlvm(
 fn emitWasm(a: std.mem.Allocator, io: std.Io, file: []const u8, tree: *ast.Tree, root: u32) void {
     if (build_options.wasm_enabled) {
         var em = wasm_emit.WasmEmitter.init(a, tree);
+        em.file = file;
         const bytes = em.emitModule(root) catch |err| {
             std.debug.print("{s}: error: {s}: not supported by the Wasm backend\n", .{ file, @errorName(err) });
             std.process.exit(5);

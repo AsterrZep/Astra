@@ -1,7 +1,7 @@
 //! Direct AST -> WebAssembly 1.0 binary emitter (`wasm_emit.zig`) for KaOS Wick.
 //!
 //! Lowers type-checked Astra AST (`ast.Tree`) directly into a self-contained,
-//! WASI preview1 command module: imports only `wasi_snapshot_preview1.fd_write`,
+//! WASI preview1 command module: imports `wasi_snapshot_preview1.fd_write` and `proc_exit`,
 //! exports `memory` and `_start` (= Astra `main`).
 //!
 //! Uniform 64-Bit Value Representation (`i64` Wasm stack / local slots):
@@ -142,6 +142,8 @@ pub const WasmEmitter = struct {
     data_base: u32 = 64,
     /// Func index of the internal `__print(ptr, len) -> i32` wrapper over `fd_write` (last defined func).
     print_idx: u32 = 0,
+    /// Source path as given on the CLI: runtime errors print `<file>:<line>: runtime error: <msg>` like the VM.
+    file: []const u8 = "in.astra",
     /// Depth tracking for break/continue inside `while` / `for`.
     loop_break_depth: ?u32 = null,
     loop_cont_depth: ?u32 = null,
@@ -185,6 +187,7 @@ pub const WasmEmitter = struct {
     }
 
     fn internRawString(self: *WasmEmitter, s: []const u8) !StringSlice {
+        if (std.mem.indexOf(u8, self.data_buf.items, s)) |i| return .{ .offset = self.data_base + @as(u32, @intCast(i)), .len = @intCast(s.len) };
         const off: u32 = self.data_base + @as(u32, @intCast(self.data_buf.items.len));
         if (off + s.len > 32768) return error.DataSegmentOverflow;
         try self.data_buf.appendSlice(self.a, s);
@@ -599,7 +602,7 @@ pub const WasmEmitter = struct {
         try body.appendSlice(self.a, &.{
             0x41, 48, 0x20, 0, 0x36, 0x02, 0x00, // mem[48] = ptr
             0x41, 52, 0x20, 1, 0x36, 0x02, 0x00, // mem[52] = len
-            0x41, 1, 0x41, 48, 0x41, 1, 0x41, 56, // fd=1, iovs=48, iovs_len=1, nwritten=56
+            0x23, 1, 0x41, 48, 0x41, 1, 0x41, 56, // fd=$out_fd, iovs=48, iovs_len=1, nwritten=56
             0x10, 0x00, // call 0 (fd_write)
             0x0B,
         });
@@ -632,8 +635,8 @@ pub const WasmEmitter = struct {
             0x20, 6,    0x20, 3,
             0x6A, 0x20, 5,    0x6A,
             0x24, 0,
-            0x23, 0, 0x41, 0x80, 0x80, 0x04, 0x4B, // global.get 0 > 65536 (i32.gt_u)
-            0x04, 0x40, 0x00, 0x0B, // if { unreachable }
+            // grow memory when $heap_ptr passes memory.size; trap only if memory.grow fails
+            0x23, 0, 0x3F, 0x00, 0x41, 16, 0x74, 0x4B, 0x04, 0x40, 0x23, 0, 0x3F, 0x00, 0x41, 16, 0x74, 0x6B, 0x41, 0xFF, 0xFF, 0x03, 0x6A, 0x41, 16, 0x76, 0x40, 0x00, 0x41, 0x7F, 0x46, 0x04, 0x40, 0x00, 0x0B, 0x0B,
             0x41, 0,    0x21, 7,
             0x02, 0x40, 0x03, 0x40,
             0x20, 7,    0x20, 3,
@@ -704,15 +707,100 @@ pub const WasmEmitter = struct {
         try code.append(self.a, 0x41); // i32.const (num_qwords * 8)
         try writeSleb(code, self.a, @intCast(num_qwords * 8));
         try code.appendSlice(self.a, &.{ 0x6A, 0x24, 0 }); // i32.add; global.set 0
-        // if global.get 0 >_u 65536 { unreachable }
-        try code.appendSlice(self.a, &.{ 0x23, 0, 0x41, 0x80, 0x80, 0x04, 0x4B, 0x04, 0x40, 0x00, 0x0B });
+        // grow memory when $heap_ptr passes memory.size; trap only if memory.grow fails (> 4 GiB)
+        try code.appendSlice(self.a, &.{ 0x23, 0, 0x3F, 0x00, 0x41, 16, 0x74, 0x4B, 0x04, 0x40, 0x23, 0, 0x3F, 0x00, 0x41, 16, 0x74, 0x6B, 0x41, 0xFF, 0xFF, 0x03, 0x6A, 0x41, 16, 0x76, 0x40, 0x00, 0x41, 0x7F, 0x46, 0x04, 0x40, 0x00, 0x0B, 0x0B });
     }
 
-    /// Emits `if (local.get slot == 0) { unreachable }` for nil-pointer dereference trapping.
-    fn emitNilCheck(self: *WasmEmitter, code: *std.ArrayListUnmanaged(u8), slot: u32) !void {
+    /// Emits `if (local.get slot == 0) { runtime error: <msg> }` for nil-pointer dereference.
+    fn emitNilCheck(self: *WasmEmitter, code: *std.ArrayListUnmanaged(u8), slot: u32, node_idx: u32, msg: []const u8) !void {
         try code.append(self.a, 0x20);
         try writeUleb(code, self.a, slot);
-        try code.appendSlice(self.a, &.{ 0x50, 0x04, 0x40, 0x00, 0x0B }); // i64.eqz; if { unreachable } end
+        try code.appendSlice(self.a, &.{ 0x50, 0x04, 0x40 }); // i64.eqz; if
+        try self.emitRtError(code, node_idx, msg);
+        try code.append(self.a, 0x0B);
+    }
+
+    /// Starts a VM-identical runtime error: switches output to stderr and prints
+    /// `<file>:<line>: runtime error: <msg>`. The caller may print more, then calls `emitRtExit`.
+    fn emitRtBegin(self: *WasmEmitter, code: *std.ArrayListUnmanaged(u8), node_idx: u32, msg: []const u8) !void {
+        try code.appendSlice(self.a, &.{ 0x41, 2, 0x24, 1 }); // $out_fd = 2
+        try self.emitPrintRawLiteral(code, self.file);
+        try self.emitPrintRawLiteral(code, ":");
+        try code.append(self.a, 0x42);
+        try writeSleb(code, self.a, @intCast(self.tree.loc(node_idx).line));
+        try code.appendSlice(self.a, &.{ 0x10, 0x02 }); // call 2 (__write_i64)
+        try self.emitPrintRawLiteral(code, ": runtime error: ");
+        try self.emitPrintRawLiteral(code, msg);
+    }
+
+    /// Ends a runtime error: newline, `proc_exit(1)`.
+    fn emitRtExit(self: *WasmEmitter, code: *std.ArrayListUnmanaged(u8)) !void {
+        try self.emitPrintRawLiteral(code, "\n");
+        try code.appendSlice(self.a, &.{ 0x41, 1, 0x10, 0x01, 0x00 }); // proc_exit(1); unreachable
+    }
+
+    fn emitRtError(self: *WasmEmitter, code: *std.ArrayListUnmanaged(u8), node_idx: u32, msg: []const u8) !void {
+        try self.emitRtBegin(code, node_idx, msg);
+        try self.emitRtExit(code);
+    }
+
+    /// Bounds check `idx` (slot) against `mem64[arr]` (slot) with the VM message
+    /// `index <i> out of bounds (len <n>)`. Negative indices fail too (unsigned compare).
+    fn emitBoundsCheck(self: *WasmEmitter, code: *std.ArrayListUnmanaged(u8), arr: u32, idx: u32, node_idx: u32) !void {
+        try code.append(self.a, 0x20);
+        try writeUleb(code, self.a, idx);
+        try code.append(self.a, 0x20);
+        try writeUleb(code, self.a, arr);
+        try code.appendSlice(self.a, &.{ 0xA7, 0x29, 0x03, 0x00, 0x5A, 0x04, 0x40 }); // i64.load; i64.ge_u; if
+        try self.emitRtBegin(code, node_idx, "index ");
+        try code.append(self.a, 0x20);
+        try writeUleb(code, self.a, idx);
+        try code.appendSlice(self.a, &.{ 0x10, 0x02 });
+        try self.emitPrintRawLiteral(code, " out of bounds (len ");
+        try code.append(self.a, 0x20);
+        try writeUleb(code, self.a, arr);
+        try code.appendSlice(self.a, &.{ 0xA7, 0x29, 0x03, 0x00, 0x10, 0x02 });
+        try self.emitPrintRawLiteral(code, ")");
+        try self.emitRtExit(code);
+        try code.append(self.a, 0x0B);
+    }
+
+    /// Stack `[l, r]` -> `[l op r]` for `/ % << >>` with the VM's checks
+    /// (zero divisor, INT64_MIN / -1, shift amount outside 0..63).
+    fn emitCheckedIntOp(self: *WasmEmitter, code: *std.ArrayListUnmanaged(u8), op: u8, node_idx: u32) !void {
+        const sl = self.scratch_base;
+        const sr = self.scratch_base + 1;
+        try code.append(self.a, 0x21);
+        try writeUleb(code, self.a, sr);
+        try code.append(self.a, 0x21);
+        try writeUleb(code, self.a, sl);
+        if (op == 0x7F or op == 0x81) {
+            try code.append(self.a, 0x20);
+            try writeUleb(code, self.a, sr);
+            try code.appendSlice(self.a, &.{ 0x50, 0x04, 0x40 }); // i64.eqz; if
+            try self.emitRtError(code, node_idx, if (op == 0x7F) "division by zero" else "modulo by zero");
+            try code.append(self.a, 0x0B);
+            // l == INT64_MIN && r == -1
+            try code.append(self.a, 0x20);
+            try writeUleb(code, self.a, sl);
+            try code.appendSlice(self.a, &.{ 0x42, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x7F, 0x51 });
+            try code.append(self.a, 0x20);
+            try writeUleb(code, self.a, sr);
+            try code.appendSlice(self.a, &.{ 0x42, 0x7F, 0x51, 0x71, 0x04, 0x40 }); // i32.and; if
+            try self.emitRtError(code, node_idx, "integer overflow");
+            try code.append(self.a, 0x0B);
+        } else {
+            try code.append(self.a, 0x20);
+            try writeUleb(code, self.a, sr);
+            try code.appendSlice(self.a, &.{ 0x42, 0xC0, 0x00, 0x5A, 0x04, 0x40 }); // r >=_u 64; if
+            try self.emitRtError(code, node_idx, "shift amount out of range (must be 0..63)");
+            try code.append(self.a, 0x0B);
+        }
+        try code.append(self.a, 0x20);
+        try writeUleb(code, self.a, sl);
+        try code.append(self.a, 0x20);
+        try writeUleb(code, self.a, sr);
+        try code.append(self.a, op);
     }
 
     /// Emits formatting of the value on top of the Wasm stack (without trailing newline).
@@ -720,10 +808,10 @@ pub const WasmEmitter = struct {
     fn emitWriteValue(self: *WasmEmitter, code: *std.ArrayListUnmanaged(u8), ty: ValType, depth: u32) EmitError!void {
         switch (ty.kind) {
             .int => {
-                try code.appendSlice(self.a, &.{ 0x10, 0x01 }); // call 1 (__write_i64)
+                try code.appendSlice(self.a, &.{ 0x10, 0x02 }); // call 2 (__write_i64)
             },
             .str => {
-                try code.appendSlice(self.a, &.{ 0x10, 0x02 }); // call 2 (__write_str)
+                try code.appendSlice(self.a, &.{ 0x10, 0x03 }); // call 3 (__write_str)
             },
             .bool_ => {
                 try code.appendSlice(self.a, &.{ 0xA7, 0x04, 0x40 }); // i32.wrap_i64; if
@@ -891,7 +979,7 @@ pub const WasmEmitter = struct {
                 try code.appendSlice(self.a, &.{ 0xA7, 0x41, 3, 0x74, 0x6A, 0x29, 0x03, 0x08 });
 
                 if (et.kind == .str) {
-                    try code.appendSlice(self.a, &.{ 0x10, 0x04, 0x50 }); // !__str_eq
+                    try code.appendSlice(self.a, &.{ 0x10, 0x05, 0x50 }); // !__str_eq
                 } else if (et.kind == .array or et.kind == .struct_) {
                     try self.emitAggregateEq(code, et, true, depth + 1);
                     try code.append(self.a, 0xA7); // i32.wrap_i64
@@ -933,7 +1021,7 @@ pub const WasmEmitter = struct {
                     try code.appendSlice(self.a, &.{ 0xA7, 0x29, 0x03 });
                     try writeUleb(code, self.a, @intCast(fi * 8));
                     if (ft.kind == .str) {
-                        try code.appendSlice(self.a, &.{ 0x10, 0x04, 0x50 });
+                        try code.appendSlice(self.a, &.{ 0x10, 0x05, 0x50 });
                     } else if (ft.kind == .array or ft.kind == .struct_) {
                         try self.emitAggregateEq(code, ft, true, depth + 1);
                         try code.append(self.a, 0xA7); // i32.wrap_i64
@@ -1059,15 +1147,8 @@ pub const WasmEmitter = struct {
                 try writeUleb(code, self.a, s1);
                 try code.append(self.a, 0x21); // s0 = arr_ptr
                 try writeUleb(code, self.a, s0);
-                try self.emitNilCheck(code, s0);
-
-                // Bounds check: if (idx >=_u mem64[s0]) unreachable
-                try code.append(self.a, 0x20);
-                try writeUleb(code, self.a, s1);
-                try code.append(self.a, 0x20);
-                try writeUleb(code, self.a, s0);
-                try code.appendSlice(self.a, &.{ 0xA7, 0x29, 0x03, 0x00, 0x5A }); // i64.load off=0; i64.ge_u
-                try code.appendSlice(self.a, &.{ 0x04, 0x40, 0x00, 0x0B }); // if { unreachable } end
+                try self.emitNilCheck(code, s0, node_idx, "cannot index nil");
+                try self.emitBoundsCheck(code, s0, s1, node_idx);
 
                 if (want_val) {
                     try code.append(self.a, 0x20);
@@ -1087,7 +1168,7 @@ pub const WasmEmitter = struct {
                 const s0 = self.scratch_base;
                 try code.append(self.a, 0x21);
                 try writeUleb(code, self.a, s0);
-                try self.emitNilCheck(code, s0);
+                try self.emitNilCheck(code, s0, node_idx, "cannot access field on nil");
                 if (want_val) {
                     try code.append(self.a, 0x20);
                     try writeUleb(code, self.a, s0);
@@ -1128,9 +1209,9 @@ pub const WasmEmitter = struct {
                     try self.emitExpr(code, b.left, true);
                     try self.emitExpr(code, b.right, true);
                     switch (b.op) {
-                        .plus => try code.appendSlice(self.a, &.{ 0x10, 0x03 }),
-                        .eq_eq => try code.appendSlice(self.a, &.{ 0x10, 0x04 }),
-                        .neq => try code.appendSlice(self.a, &.{ 0x10, 0x04, 0x50, 0xAD }),
+                        .plus => try code.appendSlice(self.a, &.{ 0x10, 0x04 }),
+                        .eq_eq => try code.appendSlice(self.a, &.{ 0x10, 0x05 }),
+                        .neq => try code.appendSlice(self.a, &.{ 0x10, 0x05, 0x50, 0xAD }),
                         else => return error.UnsupportedType,
                     }
                     if (!want_val) try code.append(self.a, 0x1A);
@@ -1167,12 +1248,6 @@ pub const WasmEmitter = struct {
                     return;
                 }
 
-                if (b.op == .shl or b.op == .shr) {
-                    try self.emitExpr(code, b.right, true);
-                    try code.appendSlice(self.a, &.{ 0x42, 0xC0, 0x00, 0x5A });
-                    try code.appendSlice(self.a, &.{ 0x04, 0x40, 0x00, 0x0B });
-                }
-
                 try self.emitExpr(code, b.left, true);
                 try self.emitExpr(code, b.right, true);
 
@@ -1180,13 +1255,13 @@ pub const WasmEmitter = struct {
                     .plus => try code.append(self.a, 0x7C),
                     .minus => try code.append(self.a, 0x7D),
                     .star => try code.append(self.a, 0x7E),
-                    .slash => try code.append(self.a, 0x7F),
-                    .percent => try code.append(self.a, 0x81),
+                    .slash => try self.emitCheckedIntOp(code, 0x7F, node_idx),
+                    .percent => try self.emitCheckedIntOp(code, 0x81, node_idx),
                     .amp => try code.append(self.a, 0x83),
                     .pipe => try code.append(self.a, 0x84),
                     .caret => try code.append(self.a, 0x85),
-                    .shl => try code.append(self.a, 0x86),
-                    .shr => try code.append(self.a, 0x87),
+                    .shl => try self.emitCheckedIntOp(code, 0x86, node_idx),
+                    .shr => try self.emitCheckedIntOp(code, 0x87, node_idx),
                     .eq_eq => try code.appendSlice(self.a, &.{ 0x51, 0xAD }),
                     .neq => try code.appendSlice(self.a, &.{ 0x52, 0xAD }),
                     .lt => try code.appendSlice(self.a, &.{ 0x53, 0xAD }),
@@ -1223,14 +1298,8 @@ pub const WasmEmitter = struct {
                         try writeUleb(code, self.a, s1);
                         try code.append(self.a, 0x21); // s0 = arr_ptr
                         try writeUleb(code, self.a, s0);
-                        try self.emitNilCheck(code, s0);
-
-                        // Bounds check: if (s1 >=_u mem64[s0]) unreachable
-                        try code.append(self.a, 0x20);
-                        try writeUleb(code, self.a, s1);
-                        try code.append(self.a, 0x20);
-                        try writeUleb(code, self.a, s0);
-                        try code.appendSlice(self.a, &.{ 0xA7, 0x29, 0x03, 0x00, 0x5A, 0x04, 0x40, 0x00, 0x0B });
+                        try self.emitNilCheck(code, s0, node_idx, "cannot index nil");
+                        try self.emitBoundsCheck(code, s0, s1, node_idx);
 
                         // mem64[s0 + 8 + (s1 << 3)] = s2
                         try code.append(self.a, 0x20);
@@ -1259,7 +1328,7 @@ pub const WasmEmitter = struct {
                         try writeUleb(code, self.a, s2);
                         try code.append(self.a, 0x21); // s0 = struct_ptr
                         try writeUleb(code, self.a, s0);
-                        try self.emitNilCheck(code, s0);
+                        try self.emitNilCheck(code, s0, node_idx, "cannot access field on nil");
 
                         try code.append(self.a, 0x20);
                         try writeUleb(code, self.a, s0);
@@ -1287,7 +1356,7 @@ pub const WasmEmitter = struct {
                 try writeUleb(code, self.a, b.slot);
                 try self.emitExpr(code, ca.value, true);
                 if (b.ty.kind == .str and ca.op == .plus) {
-                    try code.appendSlice(self.a, &.{ 0x10, 0x03 });
+                    try code.appendSlice(self.a, &.{ 0x10, 0x04 });
                 } else {
                     const op_byte: u8 = switch (ca.op) {
                         .plus => 0x7C,
@@ -1296,7 +1365,7 @@ pub const WasmEmitter = struct {
                         .slash => 0x7F,
                         else => return error.UnsupportedNode,
                     };
-                    try code.append(self.a, op_byte);
+                    if (op_byte == 0x7F) try self.emitCheckedIntOp(code, op_byte, node_idx) else try code.append(self.a, op_byte);
                 }
                 if (want_val) {
                     try code.append(self.a, 0x22);
@@ -1328,8 +1397,13 @@ pub const WasmEmitter = struct {
                     _ = try self.exprType(arg);
                     try self.emitExpr(code, arg, true);
                 }
+                // VM_CALL_DEPTH: `if $depth >= 1024 { call depth exceeded }`; $depth++ around the call.
+                try code.appendSlice(self.a, &.{ 0x23, 2, 0x41, 0x80, 0x08, 0x4F, 0x04, 0x40 });
+                try self.emitRtError(code, node_idx, "call depth exceeded");
+                try code.appendSlice(self.a, &.{ 0x0B, 0x23, 2, 0x41, 1, 0x6A, 0x24, 2 });
                 try code.append(self.a, 0x10);
                 try writeUleb(code, self.a, target_fn.wasm_idx);
+                try code.appendSlice(self.a, &.{ 0x23, 2, 0x41, 1, 0x6B, 0x24, 2 });
                 if (target_fn.ret_type.kind != .void_ and !want_val) {
                     try code.append(self.a, 0x1A);
                 } else if (target_fn.ret_type.kind == .void_ and want_val) {
@@ -1438,7 +1512,7 @@ pub const WasmEmitter = struct {
                         try self.emitExpr(code, fe.iter, true);
                         try code.append(self.a, 0x21);
                         try writeUleb(code, self.a, arr_slot);
-                        try self.emitNilCheck(code, arr_slot);
+                        try self.emitNilCheck(code, arr_slot, fe.iter, "cannot take length of nil");
 
                         try code.appendSlice(self.a, &.{ 0x42, 0x00, 0x21 });
                         try writeUleb(code, self.a, idx_slot);
@@ -1581,8 +1655,8 @@ pub const WasmEmitter = struct {
             }
         }
 
-        // Pass 1: Collect user functions (starting at Wasm func index 5)
-        var next_wasm_idx: u32 = 5;
+        // Pass 1: Collect user functions (starting at Wasm func index 6)
+        var next_wasm_idx: u32 = 6;
         var has_main = false;
         for (items) |item_idx| {
             switch (self.tree.node(item_idx)) {
@@ -1614,7 +1688,7 @@ pub const WasmEmitter = struct {
             }
         }
         if (!has_main) return error.UnsupportedNode;
-        self.print_idx = @intCast(5 + self.fns.items.len);
+        self.print_idx = @intCast(6 + self.fns.items.len);
 
         // First pass over functions: infer unannotated return kinds (`fn tail() { 5 }`)
         for (self.fns.items) |*f| {
@@ -1660,7 +1734,7 @@ pub const WasmEmitter = struct {
 
         // Build Type Section (id = 1)
         var type_sec: std.ArrayListUnmanaged(u8) = .empty;
-        try writeUleb(&type_sec, self.a, @intCast(4 + self.fns.items.len));
+        try writeUleb(&type_sec, self.a, @intCast(5 + self.fns.items.len));
         try type_sec.appendSlice(self.a, &.{ 0x60, 2, 0x7F, 0x7F, 1, 0x7F }); // type 0
         try type_sec.appendSlice(self.a, &.{ 0x60, 1, 0x7E, 0 }); // type 1
         try type_sec.appendSlice(self.a, &.{ 0x60, 2, 0x7E, 0x7E, 1, 0x7E }); // type 2
@@ -1675,16 +1749,23 @@ pub const WasmEmitter = struct {
             }
         }
         try type_sec.appendSlice(self.a, &.{ 0x60, 4, 0x7F, 0x7F, 0x7F, 0x7F, 1, 0x7F }); // fd_write
+        try type_sec.appendSlice(self.a, &.{ 0x60, 1, 0x7F, 0 }); // proc_exit
 
-        // Build Import Section (id = 2): wasi_snapshot_preview1.fd_write : last type
+        // Build Import Section (id = 2): func 0 = fd_write, func 1 = proc_exit
         var import_sec: std.ArrayListUnmanaged(u8) = .empty;
-        try writeUleb(&import_sec, self.a, 1);
+        try writeUleb(&import_sec, self.a, 2);
         try writeUleb(&import_sec, self.a, 22);
         try import_sec.appendSlice(self.a, "wasi_snapshot_preview1");
         try writeUleb(&import_sec, self.a, 8);
         try import_sec.appendSlice(self.a, "fd_write");
         try import_sec.append(self.a, 0x00);
         try writeUleb(&import_sec, self.a, @intCast(3 + self.fns.items.len));
+        try writeUleb(&import_sec, self.a, 22);
+        try import_sec.appendSlice(self.a, "wasi_snapshot_preview1");
+        try writeUleb(&import_sec, self.a, 9);
+        try import_sec.appendSlice(self.a, "proc_exit");
+        try import_sec.append(self.a, 0x00);
+        try writeUleb(&import_sec, self.a, @intCast(4 + self.fns.items.len));
 
         // Build Function Section (id = 3): 4 helpers + user functions
         var func_sec: std.ArrayListUnmanaged(u8) = .empty;
@@ -1698,9 +1779,9 @@ pub const WasmEmitter = struct {
         }
         try writeUleb(&func_sec, self.a, 0); // __print
 
-        // Build Memory Section (id = 5): 1 page (64 KiB) min=1, max=1
+        // Build Memory Section (id = 5): min 1 page, grows on demand
         var mem_sec: std.ArrayListUnmanaged(u8) = .empty;
-        try mem_sec.appendSlice(self.a, &.{ 1, 0x01, 1, 1 });
+        try mem_sec.appendSlice(self.a, &.{ 1, 0x00, 1 }); // min 1, no max
 
         // Build Export Section (id = 7): export "memory" + "_start" (= main)
         var export_sec: std.ArrayListUnmanaged(u8) = .empty;
@@ -1800,10 +1881,12 @@ pub const WasmEmitter = struct {
 
         // Build Global Section (id = 6): global 0 = mutable i32 `$heap_ptr` initialized to 32768
         var global_sec: std.ArrayListUnmanaged(u8) = .empty;
-        try writeUleb(&global_sec, self.a, 1);
+        try writeUleb(&global_sec, self.a, 3);
         try global_sec.appendSlice(self.a, &.{ 0x7F, 0x01, 0x41 });
         try writeSleb(&global_sec, self.a, 32768);
         try global_sec.append(self.a, 0x0B);
+        try global_sec.appendSlice(self.a, &.{ 0x7F, 0x01, 0x41, 1, 0x0B }); // global 1 = $out_fd (1 = stdout)
+        try global_sec.appendSlice(self.a, &.{ 0x7F, 0x01, 0x41, 1, 0x0B }); // global 2 = $depth (main = frame 1)
 
         var out: std.ArrayListUnmanaged(u8) = .empty;
         try out.appendSlice(self.a, &.{ 0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00 });
