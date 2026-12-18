@@ -42,6 +42,8 @@ void   *arena_alloc(Arena *a, size_t size, size_t align);
 void   *arena_alloc_zero(Arena *a, size_t size, size_t align);
 char   *arena_strdup(Arena *a, const char *s, size_t len);
 void    arena_destroy(Arena *a);
+/* Fatal clean OOM (A8): prints `error: out of memory` and exits 1. */
+void    astra_oom_fatal(void);
 
 #define arena_new(a, T) ((T *)arena_alloc_zero((a), sizeof(T), _Alignof(T)))
 #define arena_new_array(a, T, n) ((T *)arena_alloc_zero((a), sizeof(T) * (n), _Alignof(T)))
@@ -1055,7 +1057,7 @@ typedef struct {
     Value             *constants;
     size_t             const_len;
     uint8_t            param_count;
-    uint8_t            local_count;
+    uint16_t           local_count;
     Value             *env;        /* captured values; NULL when not a closure */
     uint8_t            env_len;    /* live entries of env */
 } FnObj;

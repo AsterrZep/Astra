@@ -88,8 +88,12 @@ if [ "$OPT" != 0 ]; then OPT_ARGS="--opt-level=$OPT"; fi
 
 # M3: the LLVM route reproduces the VM's VM_CALL_DEPTH bound with its own
 # `call depth exceeded` trap at the same call site (recursion_depth_limit and
-# frame_overflow now run through both routes), so no case is excluded.
-EXCLUDE=""
+# frame_overflow now run through both routes).
+# A1/A5 C-codegen fixtures excluded here:
+# - codegen/params_255.astra: LLVM backend caps parameters below 255.
+# - codegen/cyclic_print.astra, codegen/cyclic_eq.astra: LLVM print/eq helpers
+#   do not carry source line numbers yet (line 0 vs VM line).
+EXCLUDE="codegen/params_255.astra codegen/cyclic_print.astra codegen/cyclic_eq.astra"
 
 total=0
 skip=0

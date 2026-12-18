@@ -41,6 +41,7 @@ const MAX_ENUMS = 128;
 const MAX_VARIANTS = 512;
 const MAX_FNS = 512;
 const MAX_LOOP_DEPTH = 32;
+const MAX_EMIT_DEPTH = 128;
 
 const Local = struct { name: []const u8, slot: u8, depth: u8 };
 
@@ -130,6 +131,8 @@ pub const Emitter = struct {
 
     loops: [MAX_LOOP_DEPTH]LoopPatch = undefined,
     loop_depth: usize = 0,
+    emit_depth: u32 = 0,
+    emit_depth_reported: bool = false,
 
     structs: std.ArrayListUnmanaged(StructInfo) = .empty,
     enums: std.ArrayListUnmanaged(EnumInfo) = .empty,
@@ -1285,6 +1288,15 @@ pub const Emitter = struct {
     }
 
     fn emitExpr(self: *Emitter, idx: u32) void {
+        if (self.emit_depth >= MAX_EMIT_DEPTH) {
+            if (!self.emit_depth_reported) {
+                self.errLoc(self.tree.loc(idx), "emit nesting too deep (max {d})", .{MAX_EMIT_DEPTH});
+                self.emit_depth_reported = true;
+            }
+            return;
+        }
+        self.emit_depth += 1;
+        defer self.emit_depth -= 1;
         const sp_before = self.sp;
         const ln = self.tree.loc(idx).line;
 

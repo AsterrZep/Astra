@@ -115,7 +115,53 @@ fn isTruthy(v: Value) bool {
 /// element/field-wise; enum-unit and enum-data values compare as equal when
 /// they name the same variant (pattern constants are `enum_`, runtime values
 /// are `enum_data`).
+const WALK_MAX_DEPTH: i32 = 64;
+
+fn valueDepthOk(v: Value, depth: i32) bool {
+    if (depth > WALK_MAX_DEPTH) return false;
+    return switch (tag(v)) {
+        .array => blk: {
+            const a = v.array;
+            for (a.elems) |el| {
+                if (!valueDepthOk(el, depth + 1)) break :blk false;
+            }
+            break :blk true;
+        },
+        .struct_ => blk: {
+            const st = v.struct_;
+            const d = st.def orelse break :blk true;
+            for (st.fields[0..d.field_names.len]) |fv| {
+                if (!valueDepthOk(fv, depth + 1)) break :blk false;
+            }
+            break :blk true;
+        },
+        .enum_data => blk: {
+            const eo = v.enum_data;
+            const d = eo.def orelse break :blk true;
+            const nf = if (eo.variant < d.variants.len) d.variants[eo.variant].field_count else 0;
+            for (eo.fields[0..nf]) |fv| {
+                if (!valueDepthOk(fv, depth + 1)) break :blk false;
+            }
+            break :blk true;
+        },
+        .ok => valueDepthOk(v.ok.*, depth + 1),
+        .err => valueDepthOk(v.err.*, depth + 1),
+        .some => valueDepthOk(v.some.*, depth + 1),
+        else => true,
+    };
+}
+
 fn valueEq(a: Value, b: Value) bool {
+    var overflow = false;
+    const r = valueEqDepth(a, b, 0, &overflow);
+    return r and !overflow;
+}
+
+fn valueEqDepth(a: Value, b: Value, depth: i32, overflow: *bool) bool {
+    if (depth > WALK_MAX_DEPTH) {
+        overflow.* = true;
+        return false;
+    }
     if (tag(a) == .array and tag(b) == .array) {
         const x = a.array;
         const y = b.array;
@@ -123,7 +169,7 @@ fn valueEq(a: Value, b: Value) bool {
         if (x.len != y.len) return false;
         var i: usize = 0;
         while (i < x.len) : (i += 1) {
-            if (!valueEq(x.elems[i], y.elems[i])) return false;
+            if (!valueEqDepth(x.elems[i], y.elems[i], depth + 1, overflow)) return false;
         }
         return true;
     }
@@ -178,7 +224,7 @@ fn valueEq(a: Value, b: Value) bool {
             if (xd.field_names.len != yd.field_names.len) return false;
             var i: usize = 0;
             while (i < xd.field_names.len) : (i += 1) {
-                if (!valueEq(x.fields[i], y.fields[i])) return false;
+                if (!valueEqDepth(x.fields[i], y.fields[i], depth + 1, overflow)) return false;
             }
             return true;
         },
@@ -199,13 +245,13 @@ fn valueEq(a: Value, b: Value) bool {
             const nf = if (x.variant < xd.variants.len) xd.variants[x.variant].field_count else 0;
             var i: usize = 0;
             while (i < nf) : (i += 1) {
-                if (!valueEq(x.fields[i], y.fields[i])) return false;
+                if (!valueEqDepth(x.fields[i], y.fields[i], depth + 1, overflow)) return false;
             }
             return true;
         },
-        .ok => |x| return valueEq(x.*, b.ok.*),
-        .err => |x| return valueEq(x.*, b.err.*),
-        .some => |x| return valueEq(x.*, b.some.*),
+        .ok => |x| return valueEqDepth(x.*, b.ok.*, depth + 1, overflow),
+        .err => |x| return valueEqDepth(x.*, b.err.*, depth + 1, overflow),
+        .some => |x| return valueEqDepth(x.*, b.some.*, depth + 1, overflow),
     }
 }
 
@@ -1036,7 +1082,9 @@ pub const VM = struct {
                     if (self.sp < 2) return self.rt(line, "stack underflow on {s}", .{if (inst.op == .eq) "eq" else "neq"});
                     const b = self.pop();
                     const a = self.pop();
-                    const equal = valueEq(a, b);
+                    var overflow = false;
+                    const equal = valueEqDepth(a, b, 0, &overflow);
+                    if (overflow) return self.rt(line, "eq depth limit exceeded", .{});
                     if (!self.push(bc.vBool(if (inst.op == .eq) equal else !equal))) return .runtime_error;
                 },
                 .lt, .gt, .le, .ge => {
@@ -1322,8 +1370,13 @@ pub const VM = struct {
                             (self.builtinReadLine(args, line) orelse return .runtime_error)
                         else if (fn_obj == self.builtin_copy_fn)
                             (self.builtinCopy(args, line) orelse return .runtime_error)
-                        else
-                            try self.builtinPrint(args);
+                        else blk: {
+                            for (args) |arg| {
+                                if (!valueDepthOk(arg, 0))
+                                    return self.rt(line, "print depth limit exceeded", .{});
+                            }
+                            break :blk try self.builtinPrint(args);
+                        };
                         self.sp = fn_idx;
                         if (!self.push(result)) return .runtime_error;
                     } else {
@@ -1421,6 +1474,7 @@ pub const VM = struct {
                 .print => {
                     if (self.sp == 0) return self.rt(line, "stack underflow on print", .{});
                     const val = self.pop();
+                    if (!valueDepthOk(val, 0)) return self.rt(line, "print depth limit exceeded", .{});
                     try bc.printValue(self.w, val);
                     try self.w.writeByte('\n');
                 },
@@ -1902,9 +1956,11 @@ pub const VM = struct {
                 rdr.takeByte() catch null
             else blk: {
                 // Fallback: the VM's `in` reader is unset (conformance runs the
-                // program in-process with no stdin wired). Use the raw fd 0.
+                // program in-process with no stdin wired). Use std.Io.File.stdin()
+                // so Windows builds work too (std.posix.read has no Windows branch
+                // in Zig 0.16 and STDIN_FILENO is not a HANDLE; issue #104).
                 var byte: [1]u8 = undefined;
-                const n = std.posix.read(std.posix.STDIN_FILENO, &byte) catch 0;
+                const n = std.Io.File.stdin().readStreaming(std.Io.Threaded.global_single_threaded.io(), &.{&byte}) catch 0;
                 break :blk if (n == 1) byte[0] else null;
             };
             if (got) |b| {

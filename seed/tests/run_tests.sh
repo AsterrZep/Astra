@@ -314,6 +314,24 @@ if [ -d "$CGDIR" ]; then
     fi
 fi
 
+# A9: --emit-c must refuse to overwrite an existing symlink (O_NOFOLLOW).
+SYM_DIR="$ROOT/build/symlink_test"
+rm -rf "$SYM_DIR" && mkdir -p "$SYM_DIR"
+printf 'ORIGINAL\n' > "$SYM_DIR/victim.txt"
+printf 'fn main() { print(1); }\n' > "$SYM_DIR/target.astra"
+ln -s "$SYM_DIR/victim.txt" "$SYM_DIR/target.c"
+if "$ASTRA" --emit-c "$SYM_DIR/target.astra" >/dev/null 2>&1; then
+    echo "FAIL --emit-c symlink: expected --emit-c to reject symlink output"
+    fail=$((fail + 1))
+elif [ "$(cat "$SYM_DIR/victim.txt")" != "ORIGINAL" ]; then
+    echo "FAIL --emit-c symlink: symlink target was overwritten"
+    fail=$((fail + 1))
+else
+    echo "ok   --emit-c refuses symlink target"
+    pass=$((pass + 1))
+fi
+rm -rf "$SYM_DIR"
+
 echo
 echo "----"
 echo "passed: $pass   failed: $fail"

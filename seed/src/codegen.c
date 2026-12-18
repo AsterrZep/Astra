@@ -1,9 +1,12 @@
+#define _POSIX_C_SOURCE 200809L
 #include "priv.h"
 #include "codegen.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 /* -----------------------------------------------------------
  * Codegen context
@@ -59,7 +62,9 @@ static void cg_ensure(Codegen *cg, size_t extra) {
     if (cg->buf_len + extra + 1 >= cg->buf_cap) {
         size_t new_cap = cg->buf_cap ? cg->buf_cap * 2 : 32768;
         while (new_cap < cg->buf_len + extra + 1) new_cap *= 2;
-        cg->buf = realloc(cg->buf, new_cap);
+        char *bigger = realloc(cg->buf, new_cap);
+        if (!bigger) astra_oom_fatal();
+        cg->buf = bigger;
         cg->buf_cap = new_cap;
     }
 }
@@ -118,6 +123,7 @@ static bool opcode_is_fallible(OpCode op) {
     case OPCODE_GET_FIELD: case OPCODE_SET_FIELD:
     case OPCODE_CALL: case OPCODE_TRY_UNWRAP:
     case OPCODE_MATCH_NONE:
+    case OPCODE_EQ: case OPCODE_NEQ: case OPCODE_PRINT:
         return true;
     default:
         return false;
@@ -180,10 +186,7 @@ static const char *make_fn_cname(Codegen *cg, InternedString name) {
     /* Generate: astra_fn_<encoded name> */
     size_t len = name.len * 3 + 16;
     char *buf = malloc(len);
-    if (!buf) {
-        cg->error_count++;
-        return NULL;
-    }
+    if (!buf) astra_oom_fatal();
     snprintf(buf, len, "astra_fn_");
     cg_encode_ident(buf + 9, name.str, name.len);
     cg->fn_map[cg->fn_map_count].name = name;
@@ -203,10 +206,7 @@ static const char *make_global_cname(Codegen *cg, InternedString name) {
     }
     size_t len = name.len * 3 + 16;
     char *buf = malloc(len);
-    if (!buf) {
-        cg->error_count++;
-        return NULL;
-    }
+    if (!buf) astra_oom_fatal();
     snprintf(buf, len, "g_");
     cg_encode_ident(buf + 2, name.str, name.len);
     cg->global_map[cg->global_map_count].name = name;
@@ -260,9 +260,13 @@ static const char *register_fn_obj(Codegen *cg, const FnObj *fn) {
     for (size_t i = 0; i < cg->fn_obj_reg_count; i++) {
         if (cg->fn_obj_reg[i].fn == fn) return cg->fn_obj_reg[i].c_name;
     }
-    if (cg->fn_obj_reg_count >= 512) return "astra_too_many_fns";
+    if (cg->fn_obj_reg_count >= 512) {
+        cg->error_count++;
+        return "astra_too_many_fns";
+    }
     size_t idx = cg->fn_obj_reg_count;
     char *buf = malloc(32);
+    if (!buf) astra_oom_fatal();
     snprintf(buf, 32, "astra_lambda_%zu", idx);
     cg->fn_obj_reg[idx].fn = fn;
     cg->fn_obj_reg[idx].c_name = buf;
@@ -304,6 +308,7 @@ static void scan_all_lambda_fns(Codegen *cg) {
 
     /* Build mask of named FnObjs (CONST + SET_GLOBAL at module level) */
     bool *named_mask = const_len > 0 ? calloc(const_len, sizeof(bool)) : NULL;
+    if (const_len > 0 && !named_mask) astra_oom_fatal();
     for (size_t i = 0; i < code_len - 1; i++) {
         if (code[i].op == OPCODE_CONST && code[i+1].op == OPCODE_SET_GLOBAL) {
             uint32_t fn_idx = code[i].arg.index;
@@ -399,6 +404,7 @@ static const char *register_struct_def(Codegen *cg, const StructDef *def) {
     /* Register new struct def */
     if (cg->struct_def_count >= 256) return NULL;
     char *cname = (char *)malloc(64);
+    if (!cname) astra_oom_fatal();
     snprintf(cname, 64, "g_structdef_%zu", cg->struct_def_count);
     cg->struct_defs[cg->struct_def_count].def = def;
     cg->struct_defs[cg->struct_def_count].c_name = cname;
@@ -434,6 +440,7 @@ static const char *register_enum_def(Codegen *cg, const EnumDef *def) {
     }
     if (cg->enum_def_count >= 256) return NULL;
     char *cname = (char *)malloc(64);
+    if (!cname) astra_oom_fatal();
     snprintf(cname, 64, "g_enumdef_%zu", cg->enum_def_count);
     cg->enum_defs[cg->enum_def_count].def = def;
     cg->enum_defs[cg->enum_def_count].c_name = cname;
@@ -447,6 +454,11 @@ static const char *register_enum_def(Codegen *cg, const EnumDef *def) {
 static void emit_enum_def_globals(Codegen *cg) {
     /* We need the C runtime to have an EnumDef struct. Since codegen_runtime.h
      * doesn't define it, we emit a compatible layout inline. */
+    if (cg->enum_def_count > 0) {
+        cg_write(cg, "typedef struct { const char *name; size_t variant_count; "
+                     "const char **variant_names; const size_t *field_counts; } "
+                     "AstraEnumDefC;\n");
+    }
     for (size_t i = 0; i < cg->enum_def_count; i++) {
         const EnumDef *def = cg->enum_defs[i].def;
         const char *cname = cg->enum_defs[i].c_name;
@@ -466,8 +478,7 @@ static void emit_enum_def_globals(Codegen *cg) {
         cg_write(cg, " };\n");
         /* Emit a simple struct: { name, variant_count, variant_names, field_counts }.
          * We define a local CEnumDef type that matches what the generated code needs. */
-        cg_writef(cg, "static const struct { const char *name; size_t variant_count; "
-                  "const char **variant_names; const size_t *field_counts; } %s = "
+        cg_writef(cg, "static const AstraEnumDefC %s = "
                   "{ \"%s\", %zu, %s_variant_names, %s_field_counts };\n\n",
                   cname, def->name ? def->name : "?", def->variant_count, cname, cname);
     }
@@ -744,6 +755,7 @@ static void emit_instructions(Codegen *cg,
                               unsigned *last_line) {
     /* First pass: emit labels for jump targets */
     bool *is_label = calloc(code_len, sizeof(bool));
+    if (code_len > 0 && !is_label) astra_oom_fatal();
     for (size_t i = 0; i < code_len; i++) {
         switch (code[i].op) {
         case OPCODE_JUMP:
@@ -789,7 +801,7 @@ static void emit_instructions(Codegen *cg,
                               (long)v.as.int_val);
                     break;
                 case VAL_FLOAT:
-                    cg_writef(cg, "    ASTRA_PUSH(frame, sp, astra_float(%g));\n",
+                    cg_writef(cg, "    ASTRA_PUSH(frame, sp, astra_float(%.17g));\n",
                               v.as.float_val);
                     break;
                 case VAL_STRING:
@@ -1276,27 +1288,19 @@ static void emit_instructions(Codegen *cg,
             uint32_t variant_idx = packed >> 16;
             uint32_t field_count = packed & 0xFFFF;
 
-            /* Scan backwards to find the CONST that pushed the enum def */
-            const char *enum_name = "";
-            const char *variant_name = "";
-            for (size_t back = 1; back <= ip; back++) {
-                if (code[ip - back].op == OPCODE_CONST) {
-                    uint32_t def_idx = code[ip - back].arg.index;
-                    if (def_idx < const_len && constants[def_idx].kind == VAL_ENUM_DEF) {
-                        const EnumDef *def = constants[def_idx].as.enum_def;
-                        if (def) {
-                            enum_name = def->name ? def->name : "";
-                            if (variant_idx < def->variant_count && def->variants[variant_idx].name)
-                                variant_name = def->variants[variant_idx].name;
-                        }
-                        break;
-                    }
-                    /* If we hit a non-CONST opcode, stop */
-                    if (code[ip - back].op != OPCODE_CONST) break;
-                }
-            }
-
+            /* Read the enum def from the stack slot the VM reads too: the
+             * layout sits under the payload fields. A backward instruction
+             * scan got nested enum labels wrong (A6). */
             cg_writef(cg, "    {\n");
+            cg_writef(cg, "        AstraValue _def = frame[sp - %u - 1];\n", field_count);
+            cg_writef(cg, "        const char *_en = \"\";\n");
+            cg_writef(cg, "        const char *_vn = \"\";\n");
+            cg_writef(cg, "        if (_def.tag == AST_PTR && _def.as.ptr_val) {\n");
+            cg_writef(cg, "            const AstraEnumDefC *_ed = (const AstraEnumDefC *)_def.as.ptr_val;\n");
+            cg_writef(cg, "            if (_ed->name) _en = _ed->name;\n");
+            cg_writef(cg, "            if (%u < _ed->variant_count && _ed->variant_names[%u]) _vn = _ed->variant_names[%u];\n",
+                      variant_idx, variant_idx, variant_idx);
+            cg_writef(cg, "        }\n");
             cg_writef(cg, "        AstraEnumObj *_e = malloc(sizeof(AstraEnumObj));\n");
             cg_writef(cg, "        _e->def = NULL;\n");
             cg_writef(cg, "        _e->variant = %u;\n", variant_idx);
@@ -1309,8 +1313,8 @@ static void emit_instructions(Codegen *cg,
                 cg_writef(cg, "        _e->fields[%u] = frame[sp - %u];\n",
                           j, field_count - j);
             }
-            cg_writef(cg, "        _e->enum_name = \"%s\";\n", enum_name);
-            cg_writef(cg, "        _e->variant_name = \"%s\";\n", variant_name);
+            cg_writef(cg, "        _e->enum_name = _en;\n");
+            cg_writef(cg, "        _e->variant_name = _vn;\n");
             cg_writef(cg, "        sp -= %u;\n", field_count);
             /* Pop the enum def that was pushed by CONST */
             cg_writef(cg, "        sp--;\n");
@@ -1557,14 +1561,25 @@ bool codegen_emit_to_file(Codegen *cg, const char *output_path) {
         return false;
     }
 
-    /* Write to file */
-    FILE *f = fopen(output_path, "w");
-    if (!f) {
+    /* Write to file. O_NOFOLLOW refuses an existing symlink so --emit-c
+     * cannot overwrite a file outside the build directory (A9). */
+    int fd = open(output_path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644);
+    if (fd < 0) {
         fprintf(stderr, "error: cannot open '%s' for writing\n", output_path);
         return false;
     }
-    fwrite(cg->buf, 1, cg->buf_len, f);
-    fclose(f);
+    FILE *f = fdopen(fd, "w");
+    if (!f) {
+        close(fd);
+        fprintf(stderr, "error: cannot open '%s' for writing\n", output_path);
+        return false;
+    }
+    bool write_ok = fwrite(cg->buf, 1, cg->buf_len, f) == cg->buf_len;
+    bool close_ok = fclose(f) == 0;
+    if (!write_ok || !close_ok) {
+        fprintf(stderr, "error: write failed for '%s'\n", output_path);
+        return false;
+    }
     return true;
 }
 

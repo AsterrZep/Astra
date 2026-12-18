@@ -1,0 +1,7 @@
+// A7: float constants must round-trip with %.17g rather than %g (6 digits).
+// EXPECT: false
+// EXPECT: 9.01501e-14
+let a = 1.0000000000000002;
+print(a == 1.0);
+let b = 3.14159265358979;
+print(b - 3.1415926535897);

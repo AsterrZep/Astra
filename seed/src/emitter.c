@@ -278,7 +278,7 @@ static uint32_t add_constant(Emitter *e, Value val) {
  * Local variable helpers
  * ----------------------------------------------------------- */
 
-static uint8_t add_local(Emitter *e, InternedString name) {
+static int add_local(Emitter *e, InternedString name) {
     /* Reporting here — at the choke point — closes every call site at once.
      * A plain `let` past 256 locals used to silently become a *global*,
      * changing the program's scoping without a word. */
@@ -296,7 +296,7 @@ static uint8_t add_local(Emitter *e, InternedString name) {
             e->locals_limit_reported = true;
             e->error_count++;
         }
-        return 0xFF;
+        return -1;
     }
     uint8_t slot = e->local_count;
     e->locals[slot].name  = name;
@@ -1089,7 +1089,7 @@ static InternedString hidden_local(Emitter *e, const char *tag) {
  * VM's own padding does. */
 static void pad_locals_to_rt(Emitter *e, int32_t rt) {
     while ((int32_t)e->local_count < rt) {
-        if (add_local(e, hidden_local(e, "pad")) == 0xFF)
+        if (add_local(e, hidden_local(e, "pad")) < 0)
             break; /* add_local already reported the limit; recovery only */
     }
 }
@@ -1269,9 +1269,36 @@ static void sp_check(Emitter *e, Node *node, int32_t before, int expected,
  * Expression emitter — leaves a value on the stack
  * ----------------------------------------------------------- */
 
+static void emit_expr_inner(Emitter *e, Node *node);
+
 static void emit_expr(Emitter *e, Node *node) {
     if (!node) return;
+    if (e->emit_depth >= EMITTER_MAX_EMIT_DEPTH) {
+        if (!e->emit_depth_reported) {
+            SrcLoc loc = node->loc;
+            if (loc.filename)
+                fprintf(stderr, "%s:%u:%u: error: emit nesting too deep (max %d)\n",
+                        loc.filename, loc.line, loc.column, EMITTER_MAX_EMIT_DEPTH);
+            else if (e->filename)
+                fprintf(stderr, "%s:%u:%u: error: emit nesting too deep (max %d)\n",
+                        e->filename, loc.line, loc.column, EMITTER_MAX_EMIT_DEPTH);
+            else
+                fprintf(stderr, "%u:%u: error: emit nesting too deep (max %d)\n",
+                        loc.line, loc.column, EMITTER_MAX_EMIT_DEPTH);
+            e->emit_depth_reported = true;
+            e->error_count++;
+        }
+        /* Keep the stack model balanced so the failure stays one diagnostic. */
+        uint32_t nil_idx = add_constant(e, value_nil());
+        emit_inst_index(e, OPCODE_CONST, nil_idx, node->loc.line);
+        return;
+    }
+    e->emit_depth++;
+    emit_expr_inner(e, node);
+    e->emit_depth--;
+}
 
+static void emit_expr_inner(Emitter *e, Node *node) {
     int32_t sp_before = e->sp;
 
     switch (node->kind) {
@@ -1662,8 +1689,8 @@ static void emit_expr(Emitter *e, Node *node) {
 
         /* The matched value lives in a hidden local; every arm tests against
          * it and the arm body supplies the match's result. */
-        uint8_t slot = add_local(e, hidden_local(e, "match_val"));
-        if (slot == 0xFF) {
+        int slot = add_local(e, hidden_local(e, "match_val"));
+        if (slot < 0) {
             /* add_local already reported the limit; recovery only. */
             break;
         }
@@ -1724,8 +1751,8 @@ static void emit_expr(Emitter *e, Node *node) {
             /* Binding pattern: always matches. Bind the scrutinee to a local
              * and jump directly to the arm body. */
             if (pat && pat->kind == NODE_PATTERN_BIND) {
-                uint8_t bind_slot = add_local(e, pat->as.pattern_bind.name);
-                if (bind_slot == 0xFF) {
+                int bind_slot = add_local(e, pat->as.pattern_bind.name);
+                if (bind_slot < 0) {
                     /* add_local already reported the limit; recovery only. */
                     break;
                 }
@@ -1786,8 +1813,8 @@ static void emit_expr(Emitter *e, Node *node) {
                     emit_inst_index(e, OPCODE_GET_LOCAL, slot, line);
                     emit_inst_index(e, OPCODE_GET_ENUM_FIELD, (uint32_t)b, line);
 
-                    uint8_t bind_slot = add_local(e, pat->as.pattern_variant_bind.bindings.data[b]);
-                    if (bind_slot == 0xFF) {
+                    int bind_slot = add_local(e, pat->as.pattern_variant_bind.bindings.data[b]);
+                    if (bind_slot < 0) {
                         /* add_local already reported the limit; recovery only. */
                         break;
                     }
@@ -1863,8 +1890,8 @@ static void emit_expr(Emitter *e, Node *node) {
                 if (payload && payload->kind == NODE_PATTERN_BIND) {
                     emit_inst_index(e, OPCODE_GET_LOCAL, slot, line);
                     emit_inst(e, OPCODE_UNWRAP, line);
-                    uint8_t bind_slot = add_local(e, payload->as.pattern_bind.name);
-                    if (bind_slot != 0xFF) {
+                    int bind_slot = add_local(e, payload->as.pattern_bind.name);
+                    if (bind_slot >= 0) {
                         emit_inst_index(e, OPCODE_SET_LOCAL, bind_slot, line);
                     }
                 } else if (payload && payload->kind == NODE_PATTERN_WILDCARD) {
@@ -2084,15 +2111,15 @@ static void emit_expr(Emitter *e, Node *node) {
         uint8_t saved_depth = e->scope_depth;
         e->scope_depth++;
 
-        uint8_t slot_idx = add_local(e, hidden_local(e, "for_i"));
+        int slot_idx = add_local(e, hidden_local(e, "for_i"));
         size_t loop_start;
         size_t patch_exit;
         LoopPatch *lp;
-        uint8_t var_slot;
+        int var_slot;
 
         if (iter && iter->kind == NODE_RANGE) {
             /* for i in start..end  /  start..=end */
-            uint8_t slot_end = add_local(e, hidden_local(e, "for_end"));
+            int slot_end = add_local(e, hidden_local(e, "for_end"));
 
             if (iter->as.range.start) {
                 emit_expr(e, iter->as.range.start);
@@ -2139,7 +2166,7 @@ static void emit_expr(Emitter *e, Node *node) {
             emit_inst_index(e, OPCODE_SET_LOCAL, slot_idx, line);
         } else {
             /* for x in array */
-            uint8_t slot_arr = add_local(e, hidden_local(e, "for_arr"));
+            int slot_arr = add_local(e, hidden_local(e, "for_arr"));
 
             emit_expr(e, iter);
             emit_inst_index(e, OPCODE_SET_LOCAL, slot_arr, line);
@@ -2611,8 +2638,8 @@ static void emit_stmt(Emitter *e, Node *node) {
             emit_inst_index(e, OPCODE_CONST, fn_idx, line);
             emit_inst_index(e, OPCODE_SET_GLOBAL, name_idx, line);
         } else {
-            uint8_t slot = add_local(e, node->as.fn_decl.name);
-            if (slot != 0xFF) {
+            int slot = add_local(e, node->as.fn_decl.name);
+            if (slot >= 0) {
                 emit_inst_index(e, OPCODE_CONST, fn_idx, line);
                 emit_inst_index(e, OPCODE_SET_LOCAL, slot, line);
             } else {
@@ -2635,8 +2662,8 @@ static void emit_stmt(Emitter *e, Node *node) {
             uint32_t name_idx = add_constant(e, value_string(node->as.var_decl.name.str, node->as.var_decl.name.len));
             emit_inst_index(e, OPCODE_SET_GLOBAL, name_idx, line);
         } else {
-            uint8_t slot = add_local(e, node->as.var_decl.name);
-            if (slot == 0xFF) {
+            int slot = add_local(e, node->as.var_decl.name);
+            if (slot < 0) {
                 uint32_t name_idx = add_constant(e, value_string(node->as.var_decl.name.str, node->as.var_decl.name.len));
                 emit_inst_index(e, OPCODE_SET_GLOBAL, name_idx, line);
             } else {
@@ -2657,8 +2684,8 @@ static void emit_stmt(Emitter *e, Node *node) {
             uint32_t name_idx = add_constant(e, value_string(node->as.const_decl.name.str, node->as.const_decl.name.len));
             emit_inst_index(e, OPCODE_SET_GLOBAL, name_idx, line);
         } else {
-            uint8_t slot = add_local(e, node->as.const_decl.name);
-            if (slot == 0xFF) {
+            int slot = add_local(e, node->as.const_decl.name);
+            if (slot < 0) {
                 uint32_t name_idx = add_constant(e, value_string(node->as.const_decl.name.str, node->as.const_decl.name.len));
                 emit_inst_index(e, OPCODE_SET_GLOBAL, name_idx, line);
             } else {

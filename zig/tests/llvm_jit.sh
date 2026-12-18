@@ -60,6 +60,7 @@ if [ "$OPT" != 0 ]; then OPT_ARGS="--opt-level=$OPT"; fi
 total=0
 skip=0
 fail=0
+EXCLUDE="codegen/params_255.astra codegen/cyclic_print.astra codegen/cyclic_eq.astra"
 
 while IFS= read -r f; do
     case "$f" in
@@ -68,6 +69,11 @@ while IFS= read -r f; do
         *) rel="llvm/${f#"$work/llvm/"}" ;;
     esac
     total=$((total + 1))
+
+    case " $EXCLUDE " in *" $rel "*)
+        echo "excl $rel (VM-only guard)"
+        continue
+    ;; esac
 
     # El emisor LLVM es single-file; los fixtures de módulos declaran imports
     # que no deben resolverse, igual que en llvm_parity.sh.
