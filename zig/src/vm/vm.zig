@@ -1956,9 +1956,11 @@ pub const VM = struct {
                 rdr.takeByte() catch null
             else blk: {
                 // Fallback: the VM's `in` reader is unset (conformance runs the
-                // program in-process with no stdin wired). Use the raw fd 0.
+                // program in-process with no stdin wired). Use std.Io.File.stdin()
+                // so Windows builds work too (std.posix.read has no Windows branch
+                // in Zig 0.16 and STDIN_FILENO is not a HANDLE; issue #104).
                 var byte: [1]u8 = undefined;
-                const n = std.posix.read(std.posix.STDIN_FILENO, &byte) catch 0;
+                const n = std.Io.File.stdin().readStreaming(std.Io.Threaded.global_single_threaded.io(), &.{&byte}) catch 0;
                 break :blk if (n == 1) byte[0] else null;
             };
             if (got) |b| {
