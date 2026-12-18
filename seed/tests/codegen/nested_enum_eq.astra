@@ -1,0 +1,15 @@
+// A6: nested enum labels must come from the runtime enum def, not a stale
+// backward CONST scan in codegen.c.
+// EXPECT: true
+// EXPECT: true
+// EXPECT: Outer.V(Inner.W(5))
+enum Inner { W(i32) }
+enum Outer { V(Inner) }
+fn main() {
+    let a = Outer.V(Inner.W(5));
+    let i = Inner.W(5);
+    let b = Outer.V(i);
+    print(a == b);
+    print(b == a);
+    print(a);
+}

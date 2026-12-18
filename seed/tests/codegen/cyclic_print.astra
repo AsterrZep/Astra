@@ -1,0 +1,9 @@
+// A5: printing a cyclic struct must hit the depth cap cleanly instead of
+// overflowing the C stack.
+// EXPECT-RUNTIME-ERROR: print depth limit exceeded
+struct N { kid: N? }
+fn main() {
+    let mut n = N { kid: none };
+    n.kid = some(n);
+    print(n);
+}

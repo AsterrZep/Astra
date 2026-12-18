@@ -1,0 +1,14 @@
+// DEC-027 (A10): a user-defined method named `copy` wins over the builtin
+// `x.copy()` and receives `self`, so the receiver escapes — `transfer` must
+// be rejected exactly as it is for a method named `get`.
+// EXPECT-ERROR: cannot transfer 's': value has escaped
+struct S { v: i32 }
+impl S {
+    fn copy(self) -> S { self }
+}
+fn main() {
+    let mut s = S { v: 1 };
+    let r = s.copy();
+    transfer(s);
+    print(r.v);
+}

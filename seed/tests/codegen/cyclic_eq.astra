@@ -1,0 +1,11 @@
+// A5: comparing two distinct cyclic structs must hit the depth cap cleanly
+// instead of overflowing the C stack.
+// EXPECT-RUNTIME-ERROR: eq depth limit exceeded
+struct N { kid: N? }
+fn main() {
+    let mut a = N { kid: none };
+    let mut b = N { kid: none };
+    a.kid = some(a);
+    b.kid = some(b);
+    print(a == b);
+}
