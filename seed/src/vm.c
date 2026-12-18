@@ -3,6 +3,9 @@
 #include <math.h>
 #include <stdarg.h>
 
+/* Shared depth cap for copy/print/eq (DEC-027, A5). */
+#define COPY_MAX_DEPTH 64
+
 /* -----------------------------------------------------------
  * Value constructors
  * ----------------------------------------------------------- */
@@ -200,7 +203,7 @@ static const char *type_name(Value v) {
 /* Renders a value to an explicit stream. The dumps (bytecode, ASTRA_DUMP_VM,
  * ASTRA_TRACE) use this with stderr so that program output (stdout) never
  * interleaves with diagnostics — matching the Zig compiler. */
-static void value_print_stream(FILE *out, Value v) {
+static void value_print_stream_d(FILE *out, Value v, int depth) {
     switch (v.kind) {
     case VAL_NIL:    fprintf(out, "nil"); break;
     case VAL_BOOL:   fprintf(out, "%s", v.as.bool_val ? "true" : "false"); break;
@@ -214,7 +217,7 @@ static void value_print_stream(FILE *out, Value v) {
         if (v.as.array_val) {
             for (size_t i = 0; i < v.as.array_val->len; i++) {
                 if (i > 0) fprintf(out, ", ");
-                value_print_stream(out, v.as.array_val->elems[i]);
+                value_print_stream_d(out, v.as.array_val->elems[i], depth + 1);
             }
         }
         fprintf(out, "]");
@@ -226,7 +229,7 @@ static void value_print_stream(FILE *out, Value v) {
         for (size_t i = 0; i < s->def->field_count; i++) {
             if (i > 0) fprintf(out, ", ");
             fprintf(out, "%s: ", s->def->field_names[i]);
-            value_print_stream(out, s->fields[i]);
+            value_print_stream_d(out, s->fields[i], depth + 1);
         }
         fprintf(out, " }");
         break;
@@ -248,22 +251,59 @@ static void value_print_stream(FILE *out, Value v) {
         size_t nf = (d && vi < d->variant_count) ? d->variants[vi].field_count : 0;
         if (nf == 1) {
             fprintf(out, "(");
-            value_print_stream(out, v.as.enum_obj->fields[0]);
+            value_print_stream_d(out, v.as.enum_obj->fields[0], depth + 1);
             fprintf(out, ")");
         } else if (nf > 1) {
             fprintf(out, "(");
             for (size_t i = 0; i < nf; i++) {
                 if (i > 0) fprintf(out, ", ");
-                value_print_stream(out, v.as.enum_obj->fields[i]);
+                value_print_stream_d(out, v.as.enum_obj->fields[i], depth + 1);
             }
             fprintf(out, ")");
         }
     } break;
     case VAL_ENUM_DEF: fprintf(out, "<enum_def>"); break;
     case VAL_FN:     fprintf(out, "<fn>"); break;
-    case VAL_OK:     fprintf(out, "ok("); value_print_stream(out, *v.as.ok_val.inner); fprintf(out, ")"); break;
-    case VAL_ERR:    fprintf(out, "err("); value_print_stream(out, *v.as.err_val.inner); fprintf(out, ")"); break;
-    case VAL_SOME:   fprintf(out, "some("); value_print_stream(out, *v.as.some_val.inner); fprintf(out, ")"); break;
+    case VAL_OK:     fprintf(out, "ok("); value_print_stream_d(out, *v.as.ok_val.inner, depth + 1); fprintf(out, ")"); break;
+    case VAL_ERR:    fprintf(out, "err("); value_print_stream_d(out, *v.as.err_val.inner, depth + 1); fprintf(out, ")"); break;
+    case VAL_SOME:   fprintf(out, "some("); value_print_stream_d(out, *v.as.some_val.inner, depth + 1); fprintf(out, ")"); break;
+    }
+}
+
+static void value_print_stream(FILE *out, Value v) {
+    value_print_stream_d(out, v, 0);
+}
+
+/* Cycles are constructible (DEC-027), so printing walks with a depth cap
+ * (A5). Pre-check before writing anything so all four routes emit the same
+ * bytes before the runtime error. */
+static bool value_depth_ok(Value v, int depth) {
+    if (depth > COPY_MAX_DEPTH) return false;
+    switch (v.kind) {
+    case VAL_ARRAY:
+        if (!v.as.array_val) return true;
+        for (size_t i = 0; i < v.as.array_val->len; i++)
+            if (!value_depth_ok(v.as.array_val->elems[i], depth + 1)) return false;
+        return true;
+    case VAL_STRUCT: {
+        StructObj *s = v.as.struct_val;
+        if (!s || !s->def) return true;
+        for (size_t i = 0; i < s->def->field_count; i++)
+            if (!value_depth_ok(s->fields[i], depth + 1)) return false;
+        return true;
+    }
+    case VAL_ENUM_DATA: {
+        EnumObj *e = v.as.enum_obj;
+        if (!e || !e->def || e->variant >= e->def->variant_count) return true;
+        size_t nf = e->def->variants[e->variant].field_count;
+        for (size_t i = 0; i < nf; i++)
+            if (!value_depth_ok(e->fields[i], depth + 1)) return false;
+        return true;
+    }
+    case VAL_OK:   return value_depth_ok(*v.as.ok_val.inner, depth + 1);
+    case VAL_ERR:  return value_depth_ok(*v.as.err_val.inner, depth + 1);
+    case VAL_SOME: return value_depth_ok(*v.as.some_val.inner, depth + 1);
+    default:       return true;
     }
 }
 
@@ -272,14 +312,24 @@ static void value_print_stream(FILE *out, Value v) {
 void value_print(Value v) { value_print_stream(stdout, v); }
 
 /* Structural equality: arrays compare element-wise. */
+static bool value_eq_d(Value a, Value b, int depth, bool *overflow);
+
 static bool value_eq(Value a, Value b) {
+    bool overflow = false;
+    bool r = value_eq_d(a, b, 0, &overflow);
+    if (overflow) return false;
+    return r;
+}
+
+static bool value_eq_d(Value a, Value b, int depth, bool *overflow) {
+    if (depth > COPY_MAX_DEPTH) { *overflow = true; return false; }
     if (a.kind == VAL_ARRAY && b.kind == VAL_ARRAY) {
         ArrayObj *x = a.as.array_val;
         ArrayObj *y = b.as.array_val;
         if (x == y) return true;
         if (!x || !y || x->len != y->len) return false;
         for (size_t i = 0; i < x->len; i++) {
-            if (!value_eq(x->elems[i], y->elems[i])) return false;
+            if (!value_eq_d(x->elems[i], y->elems[i], depth + 1, overflow)) return false;
         }
         return true;
     }
@@ -336,7 +386,7 @@ static bool value_eq(Value a, Value b) {
         if (strcmp(x->def->name, y->def->name) != 0) return false;
         if (x->def->field_count != y->def->field_count) return false;
         for (size_t i = 0; i < x->def->field_count; i++) {
-            if (!value_eq(x->fields[i], y->fields[i])) return false;
+            if (!value_eq_d(x->fields[i], y->fields[i], depth + 1, overflow)) return false;
         }
         return true;
     }
@@ -367,9 +417,9 @@ static bool value_eq(Value a, Value b) {
         return true;
     }
     case VAL_FN:     return a.as.fn_val == b.as.fn_val;
-    case VAL_OK:     return value_eq(*a.as.ok_val.inner, *b.as.ok_val.inner);
-    case VAL_ERR:    return value_eq(*a.as.err_val.inner, *b.as.err_val.inner);
-    case VAL_SOME:   return value_eq(*a.as.some_val.inner, *b.as.some_val.inner);
+    case VAL_OK:     return value_eq_d(*a.as.ok_val.inner, *b.as.ok_val.inner, depth + 1, overflow);
+    case VAL_ERR:    return value_eq_d(*a.as.err_val.inner, *b.as.err_val.inner, depth + 1, overflow);
+    case VAL_SOME:   return value_eq_d(*a.as.some_val.inner, *b.as.some_val.inner, depth + 1, overflow);
     }
     return false;
 }
@@ -693,7 +743,7 @@ static bool builtin_push(VM *vm, Value *args, uint8_t argc, uint32_t line, Value
  * (`param_count == 255 && code == NULL`), so cloning one would make it
  * undispatchable. The walk is depth-capped: cycles are constructible
  * (`n.kid = some(n)`, DEC-027) and an unguarded walk would diverge. */
-#define COPY_MAX_DEPTH 64
+
 
 /* Returns 0 ok, 1 depth limit, 2 out of memory. */
 static int value_copy(VM *vm, Value v, Value *out, int depth) {
@@ -1400,7 +1450,13 @@ VMResult vm_run(VM *vm, const Instruction *code, size_t code_len,
             }
             Value b = vm_pop(vm);
             Value a = vm_pop(vm);
-            if (!vm_push(vm, value_bool(value_eq(a, b)))) return VM_RUNTIME_ERROR;
+            bool overflow = false;
+            bool eq = value_eq_d(a, b, 0, &overflow);
+            if (overflow) {
+                vm_runtime_error(vm, line, "eq depth limit exceeded");
+                return VM_RUNTIME_ERROR;
+            }
+            if (!vm_push(vm, value_bool(eq))) return VM_RUNTIME_ERROR;
         } break;
 
         case OPCODE_NEQ: {
@@ -1410,7 +1466,13 @@ VMResult vm_run(VM *vm, const Instruction *code, size_t code_len,
             }
             Value b = vm_pop(vm);
             Value a = vm_pop(vm);
-            if (!vm_push(vm, value_bool(!value_eq(a, b)))) return VM_RUNTIME_ERROR;
+            bool overflow = false;
+            bool eq = value_eq_d(a, b, 0, &overflow);
+            if (overflow) {
+                vm_runtime_error(vm, line, "eq depth limit exceeded");
+                return VM_RUNTIME_ERROR;
+            }
+            if (!vm_push(vm, value_bool(!eq))) return VM_RUNTIME_ERROR;
         } break;
 
         case OPCODE_LT: {
@@ -1949,6 +2011,12 @@ VMResult vm_run(VM *vm, const Instruction *code, size_t code_len,
                     if (!builtin_copy(vm, &vm->stack[fn_idx + 1], argc, line, &result))
                         return VM_RUNTIME_ERROR;
                 } else {
+                    for (uint8_t bi = 0; bi < argc; bi++) {
+                        if (!value_depth_ok(vm->stack[fn_idx + 1 + bi], 0)) {
+                            vm_runtime_error(vm, line, "print depth limit exceeded");
+                            return VM_RUNTIME_ERROR;
+                        }
+                    }
                     result = builtin_print(&vm->stack[fn_idx + 1], argc);
                 }
                 /* Remove args + fn from stack */
@@ -2103,6 +2171,10 @@ VMResult vm_run(VM *vm, const Instruction *code, size_t code_len,
                 return VM_RUNTIME_ERROR;
             }
             Value val = vm_pop(vm);
+            if (!value_depth_ok(val, 0)) {
+                vm_runtime_error(vm, line, "print depth limit exceeded");
+                return VM_RUNTIME_ERROR;
+            }
             value_print(val);
             printf("\n");
         } break;

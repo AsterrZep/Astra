@@ -210,6 +210,12 @@ int main(int argc, char **argv) {
         /* Generate output path: replace .astra with .c */
         size_t fn_len = strlen(filename);
         char *out_path = malloc(fn_len + 4);
+        if (!out_path) {
+            fprintf(stderr, "error: out of memory\n");
+            free(source);
+            compiler_destroy(c);
+            return 1;
+        }
         memcpy(out_path, filename, fn_len);
         /* Strip .astra extension if present */
         if (fn_len >= 6 && strcmp(filename + fn_len - 6, ".astra") == 0) {

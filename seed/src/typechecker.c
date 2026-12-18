@@ -4361,7 +4361,8 @@ static void own_visit(OwnWalk *w, Node *n, bool stmt_ok) {
                  * the receiver escapes (soundness hole closed in fase E2);
                  * `.copy()` only reads its receiver — it must NOT escape,
                  * or `let c = a.copy(); transfer(a)` would break. */
-                bool is_copy = callee->as.field_access.field.len == 4 &&
+                bool is_copy = callee->as.field_access.method.len == 0 &&
+                               callee->as.field_access.field.len == 4 &&
                                memcmp(callee->as.field_access.field.str,
                                       "copy", 4) == 0;
                 if (is_copy) esc = false;

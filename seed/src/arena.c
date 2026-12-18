@@ -1,5 +1,12 @@
 #include "priv.h"
 
+/* One clean failure path for allocation errors in every compiler phase (A8):
+ * a failed malloc/realloc/grow used to be dereferenced later as NULL. */
+void astra_oom_fatal(void) {
+    fputs("error: out of memory\n", stderr);
+    exit(1);
+}
+
 SrcLoc srcloc_make(const char *filename, uint32_t line, uint32_t column,
                    uint32_t offset) {
     SrcLoc loc;
@@ -36,7 +43,7 @@ static Block *arena_grow(Arena *a, size_t min_size) {
     while (block_size < min_size) block_size *= 2;
 
     Block *b = malloc(sizeof(Block) + block_size);
-    if (!b) return NULL;
+    if (!b) astra_oom_fatal();
     b->next     = a->head;
     b->capacity = block_size;
     b->used     = data_offset();
@@ -61,9 +68,9 @@ void *arena_alloc(Arena *a, size_t size, size_t align) {
          * via string_table_grow; audit §2.12). */
         size_t min_size = data_offset() + align_up(size, align) + align;
         b = arena_grow(a, min_size);
-        if (!b) return NULL;
+        if (!b) astra_oom_fatal();
         offset = align_up(data_offset(), align);
-        if (offset + size > b->capacity) return NULL;
+        if (offset + size > b->capacity) astra_oom_fatal();
     }
 
     void *ptr = b->data + offset;

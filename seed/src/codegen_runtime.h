@@ -8,6 +8,7 @@
 #include <stdarg.h>
 #include <math.h>      /* fmod, for float remainder */
 #include <setjmp.h>
+#include <stdbool.h>
 
 /* ================================================================
  * Astra C Runtime — included by every --emit-c generated file
@@ -389,30 +390,70 @@ static inline uint8_t astra_truthy(AstraValue v) {
 }
 
 /* ---------- Print helpers ---------- */
+/* Shared cycle guard (A5): cycles are constructible (DEC-027), so print and
+ * eq walk with a depth cap and report a runtime error instead of recursing
+ * until the stack overflows. */
+#define ASTRA_WALK_MAX_DEPTH 64
+
 static inline void astra_print_value(AstraValue v);
+static inline void astra_print_value_d(AstraValue v, int depth);
 
 static inline void astra_print_string(AstraString *s) {
     printf("%.*s", (int)s->len, s->data);
 }
 
-static inline void astra_print_array(AstraArray *a) {
+static inline bool astra_print_depth_ok(AstraValue v, int depth) {
+    if (depth > ASTRA_WALK_MAX_DEPTH) return false;
+    switch (v.tag) {
+    case AST_ARRAY: {
+        AstraArray *a = v.as.array_val;
+        if (!a) return true;
+        for (int64_t i = 0; i < a->len; i++)
+            if (!astra_print_depth_ok(a->elems[i], depth + 1)) return false;
+        return true;
+    }
+    case AST_STRUCT: {
+        AstraStruct *s = (AstraStruct *)v.as.struct_val;
+        if (!s || !s->def) return true;
+        for (size_t i = 0; i < s->def->field_count; i++)
+            if (!astra_print_depth_ok(s->fields[i], depth + 1)) return false;
+        return true;
+    }
+    case AST_ENUM_DATA: {
+        AstraEnumObj *e = (AstraEnumObj *)v.as.enum_obj;
+        if (!e) return true;
+        for (size_t i = 0; i < e->field_count; i++)
+            if (!astra_print_depth_ok(e->fields[i], depth + 1)) return false;
+        return true;
+    }
+    case AST_OK: case AST_ERR: case AST_SOME:
+        return v.as.wrapped && astra_print_depth_ok(*v.as.wrapped, depth + 1);
+    default: return true;
+    }
+}
+
+static inline void astra_print_array_d(AstraArray *a, int depth) {
     printf("[");
     for (int64_t i = 0; i < a->len; i++) {
         if (i > 0) printf(", ");
-        astra_print_value(a->elems[i]);
+        astra_print_value_d(a->elems[i], depth + 1);
     }
     printf("]");
 }
 
 /* Print any value to stdout (no newline). */
-static inline void astra_print_value(AstraValue v) {
+static inline void astra_print_value_d(AstraValue v, int depth) {
+    if (depth > ASTRA_WALK_MAX_DEPTH) {
+        astra_errorf("print depth limit exceeded");
+        return;
+    }
     switch (v.tag) {
     case AST_NIL:      printf("nil"); break;
     case AST_BOOL:     printf("%s", v.as.bool_val ? "true" : "false"); break;
     case AST_INT:      printf("%ld", (long)v.as.int_val); break;
     case AST_FLOAT:    printf("%g", v.as.float_val); break;
     case AST_STRING:   astra_print_string(v.as.string_val); break;
-    case AST_ARRAY:    astra_print_array(v.as.array_val); break;
+    case AST_ARRAY:    astra_print_array_d(v.as.array_val, depth); break;
     case AST_STRUCT: {
         AstraStruct *s = (AstraStruct *)v.as.struct_val;
         if (s && s->def) {
@@ -420,7 +461,7 @@ static inline void astra_print_value(AstraValue v) {
             for (size_t i = 0; i < s->def->field_count; i++) {
                 if (i > 0) printf(", ");
                 printf("%s: ", s->def->field_names[i]);
-                astra_print_value(s->fields[i]);
+                astra_print_value_d(s->fields[i], depth + 1);
             }
             printf(" }");
         } else {
@@ -429,20 +470,18 @@ static inline void astra_print_value(AstraValue v) {
     } break;
     case AST_ENUM:     printf("%s.%s", v.as.enum_val.enum_name, v.as.enum_val.variant_name); break;
     case AST_ENUM_DATA: {
-        /* Mirror the VM's Rust-like constructor form (audit §4.4): the
-         * old printer dropped the payload and printed `E.B` for `E.B(7)`. */
         AstraEnumObj *eo = (AstraEnumObj *)v.as.enum_obj;
         if (eo && eo->enum_name && eo->variant_name && eo->enum_name[0]) {
             printf("%s.%s", eo->enum_name, eo->variant_name);
             if (eo->field_count == 1) {
                 printf("(");
-                astra_print_value(eo->fields[0]);
+                astra_print_value_d(eo->fields[0], depth + 1);
                 printf(")");
             } else if (eo->field_count > 1) {
                 printf("(");
                 for (size_t i = 0; i < eo->field_count; i++) {
                     if (i > 0) printf(", ");
-                    astra_print_value(eo->fields[i]);
+                    astra_print_value_d(eo->fields[i], depth + 1);
                 }
                 printf(")");
             }
@@ -451,11 +490,19 @@ static inline void astra_print_value(AstraValue v) {
         }
     } break;
     case AST_FN:       printf("fn"); break;
-    case AST_OK:       printf("ok("); astra_print_value(*v.as.wrapped); printf(")"); break;
-    case AST_ERR:      printf("err("); astra_print_value(*v.as.wrapped); printf(")"); break;
-    case AST_SOME:     printf("some("); astra_print_value(*v.as.wrapped); printf(")"); break;
+    case AST_OK:       printf("ok("); astra_print_value_d(*v.as.wrapped, depth + 1); printf(")"); break;
+    case AST_ERR:      printf("err("); astra_print_value_d(*v.as.wrapped, depth + 1); printf(")"); break;
+    case AST_SOME:     printf("some("); astra_print_value_d(*v.as.wrapped, depth + 1); printf(")"); break;
     case AST_PTR:      printf("<ptr>"); break;
     }
+}
+
+static inline void astra_print_value(AstraValue v) {
+    if (!astra_print_depth_ok(v, 0)) {
+        astra_errorf("print depth limit exceeded");
+        return;
+    }
+    astra_print_value_d(v, 0);
 }
 
 /* ---------- Arithmetic operations ---------- */
@@ -622,7 +669,11 @@ static inline AstraValue astra_bit_not(AstraValue a) {
 }
 
 /* ---------- Comparison operations ---------- */
-static inline AstraValue astra_eq(AstraValue a, AstraValue b) {
+static inline AstraValue astra_eq_d(AstraValue a, AstraValue b, int depth) {
+    if (depth > ASTRA_WALK_MAX_DEPTH) {
+        astra_errorf("eq depth limit exceeded");
+        return astra_bool(0);
+    }
     if (a.tag != b.tag) {
         /* Cross-kind: unit enum pattern (AST_ENUM) vs data-carrying instance (AST_ENUM_DATA) */
         if ((a.tag == AST_ENUM && b.tag == AST_ENUM_DATA) ||
@@ -670,7 +721,7 @@ static inline AstraValue astra_eq(AstraValue a, AstraValue b) {
         if (x == y) return astra_bool(1);
         if (!x || !y || x->len != y->len) return astra_bool(0);
         for (int64_t i = 0; i < x->len; i++)
-            if (!astra_eq(x->elems[i], y->elems[i]).as.bool_val) return astra_bool(0);
+            if (!astra_eq_d(x->elems[i], y->elems[i], depth + 1).as.bool_val) return astra_bool(0);
         return astra_bool(1);
     }
     case AST_STRUCT: {
@@ -683,7 +734,7 @@ static inline AstraValue astra_eq(AstraValue a, AstraValue b) {
         if (strcmp(x->def->name, y->def->name) != 0) return astra_bool(0);
         if (x->def->field_count != y->def->field_count) return astra_bool(0);
         for (size_t i = 0; i < x->def->field_count; i++)
-            if (!astra_eq(x->fields[i], y->fields[i]).as.bool_val) return astra_bool(0);
+            if (!astra_eq_d(x->fields[i], y->fields[i], depth + 1).as.bool_val) return astra_bool(0);
         return astra_bool(1);
     }
     case AST_ENUM_DATA: {
@@ -699,7 +750,7 @@ static inline AstraValue astra_eq(AstraValue a, AstraValue b) {
             return astra_bool(0);
         if (x->field_count != y->field_count) return astra_bool(0);
         for (size_t i = 0; i < x->field_count; i++)
-            if (!astra_eq(x->fields[i], y->fields[i]).as.bool_val) return astra_bool(0);
+            if (!astra_eq_d(x->fields[i], y->fields[i], depth + 1).as.bool_val) return astra_bool(0);
         return astra_bool(1);
     }
     case AST_FN:    return astra_bool(a.as.fn_val == b.as.fn_val);
@@ -710,9 +761,13 @@ static inline AstraValue astra_eq(AstraValue a, AstraValue b) {
         return astra_bool(
             a.tag == b.tag &&
             a.as.wrapped != NULL && b.as.wrapped != NULL &&
-            astra_eq(*a.as.wrapped, *b.as.wrapped).as.bool_val);
+            astra_eq_d(*a.as.wrapped, *b.as.wrapped, depth + 1).as.bool_val);
     default: return astra_bool(0);
     }
+}
+
+static inline AstraValue astra_eq(AstraValue a, AstraValue b) {
+    return astra_eq_d(a, b, 0);
 }
 
 static inline AstraValue astra_neq(AstraValue a, AstraValue b) {

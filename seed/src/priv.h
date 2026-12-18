@@ -66,6 +66,9 @@ struct Lexer {
  * ----------------------------------------------------------- */
 
 #define EMITTER_MAX_LOCALS 256
+/* Downstream recursion budget for emit_expr (A4): the parser accepts 256
+ * nesting levels, but 240 already overflowed the emitter stack under ASan. */
+#define EMITTER_MAX_EMIT_DEPTH 128
 #define EMITTER_MAX_CODE   (1024 * 1024)
 #define EMITTER_MAX_CONSTS (1024 * 1024)
 #define EMITTER_MAX_STRUCTS 128
@@ -163,6 +166,8 @@ struct Emitter {
 
     LoopPatch      loops[EMITTER_MAX_LOOP_DEPTH];
     int            loop_depth;
+    int            emit_depth;
+    bool           emit_depth_reported;
 
     StructInfo     structs[EMITTER_MAX_STRUCTS];
     size_t         struct_count;
