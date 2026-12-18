@@ -3018,7 +3018,8 @@ pub const TypeChecker = struct {
                     // DEC-027: a user method receives `self` as argument 0, so
                     // the receiver escapes (E1 soundness hole closed in E2);
                     // `.copy()` only reads its receiver — it must NOT escape.
-                    const is_copy = cal.field_access.field.len == 4 and
+                    const is_copy = cal.field_access.method.len == 0 and
+                        cal.field_access.field.len == 4 and
                         std.mem.eql(u8, cal.field_access.field, "copy");
                     if (is_copy) {
                         esc = false;
