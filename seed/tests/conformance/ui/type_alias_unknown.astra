@@ -1,0 +1,5 @@
+// An alias target must resolve even if the alias is never used.
+// EXPECT-ERROR: unknown type 'Missing'
+type Broken = Missing
+
+fn main() {}

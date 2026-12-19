@@ -1171,7 +1171,7 @@ pub const Emitter = struct {
     /// Height a node is required to leave behind when emitted as an expression.
     fn nodeValueEffect(self: *Emitter, idx: u32) i32 {
         return switch (self.tree.node(idx)) {
-            .while_expr, .for_expr, .return_stmt, .break_stmt, .continue_stmt, .fn_decl, .struct_decl, .enum_decl, .trait_decl, .impl_decl, .const_decl, .var_decl, .use_decl, .import_decl, .from_decl, .import_item, .range_expr, .source_file => 0,
+            .while_expr, .for_expr, .return_stmt, .break_stmt, .continue_stmt, .fn_decl, .struct_decl, .enum_decl, .trait_decl, .type_alias, .impl_decl, .const_decl, .var_decl, .use_decl, .import_decl, .from_decl, .import_item, .range_expr, .source_file => 0,
             .block => |b| if (b.tail != null) 1 else 0,
             else => 1,
         };
@@ -1217,6 +1217,7 @@ pub const Emitter = struct {
             .fn_decl => "FnDecl",
             .struct_decl => "StructDecl",
             .enum_decl => "EnumDecl",
+            .type_alias => "TypeAlias",
             .const_decl => "ConstDecl",
             .var_decl => "VarDecl",
             .type_ident => "TypeIdent",
@@ -2504,7 +2505,7 @@ pub const Emitter = struct {
                 if (im.generics.len > 0) return; // inert (Phase 2.4 step 1)
                 for (self.tree.extraSlice(im.items)) |item| self.emitStmt(item);
             },
-            .struct_decl, .enum_decl, .trait_decl, .use_decl, .import_decl, .from_decl, .import_item => {},
+            .struct_decl, .enum_decl, .trait_decl, .type_alias, .use_decl, .import_decl, .from_decl, .import_item => {},
             .source_file => |list| {
                 for (self.tree.extraSlice(list)) |item| self.emitStmt(item);
             },

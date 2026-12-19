@@ -24,6 +24,7 @@ const char *token_kind_name(TokenKind kind) {
     case TOKEN_STRUCT:     return "struct";
     case TOKEN_ENUM:       return "enum";
     case TOKEN_TRAIT:      return "trait";
+    case TOKEN_TYPE:       return "type";
     case TOKEN_IMPL:       return "impl";
     case TOKEN_USE:        return "use";
     case TOKEN_MOD:        return "mod";
@@ -382,6 +383,12 @@ static void dump_node(Node *node, int indent) {
             dump_node(node->as.fn_decl.return_type, indent + 2);
         }
         dump_node(node->as.fn_decl.body, indent + 1);
+        break;
+    case NODE_TYPE_ALIAS:
+        printf("TypeAlias(%.*s)\n",
+               (int)node->as.type_alias.name.len,
+               node->as.type_alias.name.str);
+        dump_node(node->as.type_alias.target, indent + 1);
         break;
     case NODE_STRUCT_DECL:
         printf("%sStructDecl(%.*s)\n", node->as.struct_decl.is_pub ? "Pub" : "",

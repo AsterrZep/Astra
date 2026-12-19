@@ -123,6 +123,7 @@ typedef enum {
     TOKEN_STRUCT,
     TOKEN_ENUM,
     TOKEN_TRAIT,
+    TOKEN_TYPE,
     TOKEN_IMPL,
     TOKEN_USE,
     TOKEN_MOD,
@@ -286,6 +287,7 @@ typedef enum {
     NODE_IMPORT,
     NODE_FROM,
     NODE_TRAIT,
+    NODE_TYPE_ALIAS,
     NODE_IMPL,
 
     /* Import item (sub-production of ImportStmt) */
@@ -526,6 +528,15 @@ typedef struct {
 /* Impl block: `impl [TraitName for] Type { fn methods }` (research/001 §12.1
  * ImplBlock). `trait_name` is NULL for an inherent impl. Items are NODE_FN_DECL
  * with has_self; where-clauses are still deferred. */
+/* `type Name = Type` (ARCHITECTURE §8): an erased alias; every use resolves
+ * to the target type. The checker caches the resolved type on the symbol and
+ * tracks `resolving` to reject alias cycles. */
+typedef struct {
+    InternedString   name;
+    Node            *target;     /* NODE_TYPE_* */
+    bool             resolving;  /* cycle guard during resolution */
+} TypeAliasDecl;
+
 typedef struct {
     InternedString   trait_name; /* NULL when inherent */
     InternedString   type_name;
@@ -651,6 +662,7 @@ struct Node {
         StructDecl      struct_decl;
         EnumDecl        enum_decl;
         TraitDecl       trait_decl;
+        TypeAliasDecl   type_alias;
         ImplDecl        impl_decl;
         ConstDecl       const_decl;
         VarDecl         var_decl;

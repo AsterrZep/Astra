@@ -1253,6 +1253,7 @@ static const char *node_kind_name(NodeKind kind) {
     case NODE_COMPOUND_ASSIGN:   return "CompoundAssign";
     case NODE_FN_DECL:           return "FnDecl";
     case NODE_STRUCT_DECL:       return "StructDecl";
+    case NODE_TYPE_ALIAS:        return "TypeAlias";
     case NODE_ENUM_DECL:         return "EnumDecl";
     case NODE_CONST_DECL:        return "ConstDecl";
     case NODE_VAR_DECL:          return "VarDecl";
@@ -1286,6 +1287,7 @@ static int node_value_effect(Node *node) {
     case NODE_FN_DECL:
     case NODE_STRUCT_DECL:
     case NODE_ENUM_DECL:
+    case NODE_TYPE_ALIAS:
     case NODE_CONST_DECL:
     case NODE_VAR_DECL:
     case NODE_USE:
@@ -2772,6 +2774,7 @@ static void emit_stmt(Emitter *e, Node *node) {
 
     case NODE_STRUCT_DECL:
     case NODE_ENUM_DECL:
+    case NODE_TYPE_ALIAS:
     case NODE_USE:
     case NODE_IMPORT:
     case NODE_FROM:

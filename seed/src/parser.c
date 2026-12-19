@@ -1166,6 +1166,22 @@ static Node *parse_fn_decl(Parser *p, bool is_pub) {
 }
 
 /* -----------------------------------------------------------
+ * Type alias declaration: `type Name = Type`
+ * ----------------------------------------------------------- */
+static Node *parse_type_alias(Parser *p) {
+    SrcLoc loc = p->previous.loc;
+    expect(p, TOKEN_IDENT, "type alias name");
+    Node *n = node_new(p->arena, NODE_TYPE_ALIAS, loc);
+    n->as.type_alias.name = p->previous.text;
+    n->as.type_alias.target = NULL;
+    n->as.type_alias.resolving = false;
+    if (!expect(p, TOKEN_EQ, "'=' in type alias")) return n;
+    n->as.type_alias.target = parse_type(p);
+    optional_semi(p);
+    return n;
+}
+
+/* -----------------------------------------------------------
  * Struct declaration
  * ----------------------------------------------------------- */
 
@@ -1806,6 +1822,7 @@ static Node *parse_statement(Parser *p) {
     if (check(p, TOKEN_STRUCT)) { advance(p); return parse_struct_decl(p, is_pub); }
     if (check(p, TOKEN_ENUM))   { advance(p); return parse_enum_decl(p, is_pub); }
     if (check(p, TOKEN_TRAIT))  { advance(p); return parse_trait_decl(p, is_pub); }
+    if (check(p, TOKEN_TYPE))   { advance(p); return parse_type_alias(p); }
     if (check(p, TOKEN_IMPL))   { advance(p); return parse_impl_block(p); }
     if (check(p, TOKEN_CONST))  { advance(p); return parse_var_decl(p, true, is_pub); }
     if (check(p, TOKEN_USE))    { advance(p); return parse_use(p); }

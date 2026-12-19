@@ -1,10 +1,6 @@
-/* type_alias — TypeAlias  [OUTSIDE ASTRA-0]
+/* type_alias — TypeAlias  [IN ASTRA-0]
  * ============================================================
- * `TypeAlias ::= "type" Identifier ("=" | "<" GenericParams ">") Type`
- *
- * Note the report's own inconsistency: the alternative
- * `< GenericParams >` would also have to carry a target type, so
- * the production reads as if it were truncated. Recorded here.
+ * `TypeAlias ::= "type" Identifier "=" Type`
  * ============================================================ */
 
 #include "constructs/construct.h"
@@ -14,20 +10,17 @@ static const char *const deps[] = { "type_annotation", NULL };
 const ConstructSpec construct_type_alias = {
     .name      = "type_alias",
     .role      = CONSTRUCT_LEAD,
-    .keyword   = NULL,          /* no lexer token for "type" yet */
-    .token     = TOKEN_IDENT,
-    .node_kind = CONSTRUCT_NO_NODE,
+    .keyword   = "type",
+    .token     = TOKEN_TYPE,
+    .node_kind = NODE_TYPE_ALIAS,
     .position  = CONSTRUCT_ITEM,
     .phases    = 0,
-    .in_astra0 = false,
+    .in_astra0 = true,
     .deps      = deps,
-    .grammar   = "TypeAlias ::= \"type\" Identifier (\"=\" | \"<\" GenericParams \">\") Type",
+    .grammar   = "TypeAlias ::= \"type\" Identifier \"=\" Type",
     .research  = "research/001 §12.1 (type aliases)",
-    .note      = "Excluded from Astra-0: aliases need the type system to resolve names "
-                  "to types before checking, which the seed's flat name lookup does "
-                  "(research/002 §8.4 keeps the seed's environment simple). The "
-                  "production itself looks malformed — the `\"<\" GenericParams \">\"` "
-                  "branch has no `=` and so no target type; the report should be fixed. "
-                  "No lexer token for \"type\" exists.",
+    .note      = "In Astra-0: non-generic named type alias; erased at type check time "
+                  "(the emitter skips NODE_TYPE_ALIAS). Generic aliases and `pub type` "
+                  "stay out until the module-export layer needs them.",
     .parse = NULL, .check = NULL, .emit = NULL,
 };

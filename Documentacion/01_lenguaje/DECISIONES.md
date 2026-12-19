@@ -61,6 +61,7 @@
 | DEC-051 | **Comptime Zig-style sin macros separadas**: parámetros/bloques/expresiones comptime, funciones de tipo, bucles/condicionales y reflexión (`@type_name`, `@field_count`); se evalúa en el type checker antes del backend y no deja código comptime; sin I/O/red/heap de usuario/asm/FFI/fibras, branch quota 1000; sintaxis vigente de Astra, sin `val`/`:` | Aceptada (doc) | 2026-12-19 | `ARCHITECTURE.md` §12; `research/013` §6.3–§6.6 |
 | DEC-052 | **Stdlib curada (~64 módulos)**: áreas de `research/015` §9 (`core`, `collections`, `io`, `fs`, `net`, `sync`, `os`, `text`, `math`, `crypto`, `encoding`, `testing`, `time`), APIs de plataforma explícitas; paquetes de dominio fuera; cada módulo con su DEC + tests y sin contrato estable hasta verificarse; prioridad `std.core`/iteradores/colecciones; mandan DEC-001/013/037/038/039 donde 015 choque | Aceptada (doc) | 2026-12-19 | `research/015` §3.3, §9, §12; DEC-001/013/037/038 |
 | DEC-053 | **Paquetes fuente content-addressed + MVS**: identidad por hash del archivo fuente, caché binaria opcional; manifest `astraea.toml` (DEC-021) con `[dependencies]` y deps por `cfg(os)`; `astraea.lock` para binarios/aplicaciones, MVS para bibliotecas; lock verificado por hash, sin `postinstall` por defecto; fase 1: manifest + deps locales + MVS + lock + `astraea pkg add/install/remove`; registro/workspaces/auditoría después | Aceptada (doc) | 2026-12-19 | `research/016` §4.5, §5.3, §12–§13; DEC-021 |
+| DEC-054 | **Alias de tipo no genéricos (`type Name = Type`)**: se admite un alias top-level no genérico; el tipo se resuelve en el type checker (cadenas y referencias hacia delante incluidas) y se borra antes de emitir (ningún backend lo ve); alias desconocido y ciclo de alias son errores de compilación (`unknown type 'X'`, `cyclic type alias 'A'`); `pub type` y alias genéricos quedan fuera de este primer paso | Aceptada (test-pinned) | 2026-12-19 | `conformance/types/type_alias.astra`, `codegen/type_alias.astra`, `ui/type_alias_{unknown,cycle}.astra` |
 
 
 ### DEC-006 — Ancho de enteros: rango en compile-time, wrap en runtime
@@ -1896,4 +1897,13 @@
 - **Coste aceptado**: parser de manifest y resolvedor MVS propios; la primera fase no incluye red ni registro.
 - **Evidencia**: `research/016` §4.5, §5.3, §12 y §13; DEC-021.
 - **Spec**: pendiente de escribir en `ARCHITECTURE.md` §33.
+
+### DEC-054 — Alias de tipo no genéricos: `type Name = Type`
+- **Estado**: Aceptada (test-pinned) — implementado en seed y zig.
+- **Fecha**: 2026-12-19.
+- **Decisión**: se admite `type Name = Type` a nivel de módulo (sin `pub` ni `<...>` en este paso). El alias es **erased**: el type checker lo registra en el pase 0, resuelve su target de forma perezosa/eager (cadenas y referencias hacia delante incluidas) y guarda el `Type` resuelto en el símbolo; emitters, VM, C, LLVM y Wasm no ven ningún nodo de runtime. Errores: `unknown type 'X'` si el target no existe y `cyclic type alias 'A'` si hay un ciclo; ambos tienen primera línea idéntica seed↔zig.
+- **Alternativas consideradas**: alias estructurales con nombre nuevo (rompe DEC-036, que fija nominalidad por nombre declarado); resolver en el parser (no conoce structs/enums declarados después).
+- **Coste aceptado**: `pub type` y alias genéricos no entran aún; se añadirán con la capa de exports genéricos (`PHASE2` §9.6).
+- **Evidencia**: `seed/tests/conformance/types/type_alias.astra`, `seed/tests/codegen/type_alias.astra`, `seed/tests/conformance/ui/type_alias_unknown.astra`, `ui/type_alias_cycle.astra`; `--dump-ast` y `--dump-tokens` seed↔zig sin diferencias en el fixture.
+- **Spec**: pendiente de escribir en `ARCHITECTURE.md` §8.
 

@@ -1,0 +1,12 @@
+// A type alias is erased in the C backend too.
+// EXPECT: 42
+type Count = i32
+type Pair = Count
+
+fn add(a: Count, b: Pair) -> Count {
+    return a + b
+}
+
+fn main() {
+    print(add(20, 22))
+}

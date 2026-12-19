@@ -1,6 +1,5 @@
-// `type Foo = i32` is not in Astra-0 (constructs/type_alias.c, in_astra0 =
-// false): `type` is not a keyword, so the line parses as an expression and
-// dies on the undefined name.
-// EXPECT-ERROR: undefined variable 'type'
-type Foo = i32
+// `type` aliases exist (DEC-054), but `pub type` is not exported yet: the
+// `pub` gate still only allows fn/struct/enum/trait/const.
+// EXPECT-ERROR: 'pub' can only precede fn, struct, enum, trait or const
+pub type Foo = i32
 fn main() { print(1) }

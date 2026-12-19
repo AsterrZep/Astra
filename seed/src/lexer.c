@@ -38,6 +38,7 @@ static const Keyword keywords[] = {
     {"some",     TOKEN_SOME},
     {"struct",   TOKEN_STRUCT},
     {"trait",    TOKEN_TRAIT},
+    {"type",     TOKEN_TYPE},
     {"true",     TOKEN_TRUE},
     {"use",      TOKEN_USE},
     {"var",      TOKEN_VAR},
