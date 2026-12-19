@@ -56,6 +56,11 @@
 | DEC-046 | **Endurecimiento medio del seed/zig (M1, M2, M6–M11, M14, M15)**: `read_line()` devuelve una copia independiente por llamada (M1); `GET_GLOBAL` en C comprueba un flag `<global>_set` y da `runtime error: undefined global variable '<name>'` como el VM (M2); el pase de ownership emite `too many bindings for ownership analysis` al superar 512 marcas/entradas en ambos frontends en vez de desactivarse en silencio (M6); el interning usa hash sembrado por proceso (M7); `Emitter` indexa constantes string en hash abierto (M8); la CLI rechaza ficheros no regulares/directorios con `'<file>' is not a regular file` (M9); `cg_writef` es dinámico (sin `tmp[2048]`) (M11); nombres de campo/variante se generan con prefijos `_f_`/`_v_` en C (M14); más de 255 parámetros da `too many parameters (max 255)` en ambos typecheckers en vez de truncar a `uint8` (M15); `--emit-c` usa `O_NOFOLLOW` y comprueba `fwrite`/`fclose` (M10, ya en #106) | Aceptada (test-pinned) | 2026-12-18 | `seed/tests/codegen/{c_keyword_fields,global_before_define,long_identifier}.astra`, `seed/tests/conformance/ui/{ownership_bindings_limit,too_many_params}.astra`, `seed/tests/run_tests.sh` (chequeos `read_line` de dos líneas y entrada directorio); primera línea seed↔zig idéntica en M6/M15 |
 | DEC-047 | **Higiene y resiliencia del frontend/backend C (B1–B7 parcial)** — la anotación de línea C cubre todos los opcodes (B1); valores función imprimen `<fn>` en C como en VM (B2); un error de parseo resetea `gt_depth` y los loops de params/campos no siembran bindings tras un `expect` fallido (B3); el techo de 32 bindings genéricos emite `too many generic bindings (max 32)` en ambos typecheckers (B4); entrada máxima configurable con `ASTRA_MAX_INPUT_BYTES` (64 MiB por defecto) y diagnóstico `error: input file '<f>' exceeds maximum size of <N> bytes` (B5); DEC-026 corrige la cita de `let y = transfer(a)` y añade su test (B6); aridad singular `expected 1 argument` (B7.1). Quedan fuera de esta tanda B7.2 (telemetría de error de lectura vs apertura, DEC-014), B7.3 (wording interno emiter) y B7.4 (ancho de `%s` en `srcloc_print`) | Aceptada (test-pinned) | 2026-12-18 | `seed/tests/codegen/fn_value_print.astra`, `ui/transfer_let_init.astra`, `ui/too_many_generic_bindings.astra`, `ui/truncated_generic_fn.astra`, `run_tests.sh` (límite de entrada), `ui/transfer_arity.astra` y `ui/method_arg_count.astra` actualizados; primera línea seed↔zig idéntica en B4 |
 | DEC-048 | **B7.2–B7.4 (cierre de B7)** — `read_file` distingue apertura (`cannot open file '<p>'`) de lectura (`cannot read file '<p>'`) en VM seed/zig, runtime C y LLVM; el emiter zig usa los mismos nombres de nodo que el seed en `stack imbalance` (`Call`, no `call_expr`); `srcloc_print` y el formateador zig recortan el nombre de fichero a 256 bytes | Aceptada (test-pinned) | 2026-12-18 | `seed/tests/codegen/read_file_directory.astra`; prueba manual seed/zig/C con directorio (`cannot read file '/tmp'`); `zig build` y `make debug` sin warnings |
+| DEC-049 | **Punteros, `unsafe` y FFI C**: `Ptr<T>` queda reservado para FFI, arenas y memoria no-RC (no para objetos del heap RC, que se direccionan con handles o arrays de structs + índices); en modo seguro solo `read`/`write`, la aritmética de punteros vive en `unsafe`; la nulabilidad es explícita con `Option`/`T?`; la frontera C usa un puntero crudo de frontera (modelo `[*c]T` de `research/036`) con null y aritmética C, y no se filtra a código seguro; los datos persistentes con auto-referencias usan offsets/handles, no punteros absolutos | Aceptada (doc) | 2026-12-19 | `research/036` §13.2; DEC-012/026/039 |
+| DEC-050 | **Iteradores por fases**: fase 0 `loop` expresión + `break` con valor + rango como valor exclusivo; fase 1 `trait Iterator[T] { fn next(mut self) -> Option[T] }` con consumidores; fase 2 adapters lazy (`map`/`filter`/`take`/`enumerate`) monomorfizados sobre structs, no closures boxed; string itera bytes (DEC-020/037), Unicode en `std.text.unicode`; sin `for` estilo C | Aceptada (doc) | 2026-12-19 | `research/037` §14.1–§14.3; DEC-020/037 |
+| DEC-051 | **Comptime Zig-style sin macros separadas**: parámetros/bloques/expresiones comptime, funciones de tipo, bucles/condicionales y reflexión (`@type_name`, `@field_count`); se evalúa en el type checker antes del backend y no deja código comptime; sin I/O/red/heap de usuario/asm/FFI/fibras, branch quota 1000; sintaxis vigente de Astra, sin `val`/`:` | Aceptada (doc) | 2026-12-19 | `ARCHITECTURE.md` §12; `research/013` §6.3–§6.6 |
+| DEC-052 | **Stdlib curada (~64 módulos)**: áreas de `research/015` §9 (`core`, `collections`, `io`, `fs`, `net`, `sync`, `os`, `text`, `math`, `crypto`, `encoding`, `testing`, `time`), APIs de plataforma explícitas; paquetes de dominio fuera; cada módulo con su DEC + tests y sin contrato estable hasta verificarse; prioridad `std.core`/iteradores/colecciones; mandan DEC-001/013/037/038/039 donde 015 choque | Aceptada (doc) | 2026-12-19 | `research/015` §3.3, §9, §12; DEC-001/013/037/038 |
+| DEC-053 | **Paquetes fuente content-addressed + MVS**: identidad por hash del archivo fuente, caché binaria opcional; manifest `astraea.toml` (DEC-021) con `[dependencies]` y deps por `cfg(os)`; `astraea.lock` para binarios/aplicaciones, MVS para bibliotecas; lock verificado por hash, sin `postinstall` por defecto; fase 1: manifest + deps locales + MVS + lock + `astraea pkg add/install/remove`; registro/workspaces/auditoría después | Aceptada (doc) | 2026-12-19 | `research/016` §4.5, §5.3, §12–§13; DEC-021 |
 
 
 ### DEC-006 — Ancho de enteros: rango en compile-time, wrap en runtime
@@ -1824,3 +1829,71 @@
 - **Fecha**: 2026-12-18.
 - **Decisión**: cierra B7.2 (`read_file` separa error de apertura de error de lectura en las cuatro rutas), B7.3 (nombres de nodo del emiter zig alineados con el seed en el mensaje interno de desbalance de pila) y B7.4 (recorte de nombres de fichero a 256 bytes en `srcloc_print` y `diagnostics.format`).
 - **Evidencia**: `seed/tests/codegen/read_file_directory.astra`, prueba manual seed/zig/C con `/tmp` y compilación sin warnings.
+
+### DEC-049 — Punteros, `unsafe` y FFI C: `Ptr<T>` fuera del heap RC
+- **Estado**: Aceptada (doc) — fija el modelo antes de implementar `Ptr<T>`.
+- **Fecha**: 2026-12-19.
+- **Decisión**: se adopta el mapa de `research/036` §13.2:
+  1. `Ptr<T>` es para **FFI, arenas y memoria no-RC**; no representa objetos del heap con reference counting. Para grafos y estructuras con auto-referencias, Astra prefiere handles con generación o arrays de structs + índices (la medición de `research/036` §10.2 da 118×).
+  2. En código seguro `Ptr<T>` solo permite `read`/`write`; la **aritmética de punteros** exige un bloque `unsafe` (modelo Go/Zig, evita el UB nº1 de C).
+  3. La **nulabilidad es explícita**: un puntero que puede faltar usa `Option`/`T?`; no hay `null` implícito en `Ptr<T>`.
+  4. La **frontera FFI C** usa el puntero crudo de compromiso (`[*c]T` en el informe): admite null y aritmética C solo en la frontera y en `unsafe`; no se usa como tipo de datos normal.
+  5. La serialización de estructuras con auto-referencias usa offsets/handles, no punteros absolutos.
+- **Alternativas consideradas**: punteros crudos para todo el heap (pierde seguridad y complica RC); handles con generación en todo (coste de indirección innecesario en FFI/arenas).
+- **Coste aceptado**: dos familias de direccionamiento (`Ptr<T>` para memoria cruda, handles para datos RC); la implementación de `unsafe` y FFI exige su propia sintaxis y tests.
+- **Evidencia**: `research/036` §13.2; DEC-012/026/039.
+- **Spec**: pendiente de escribir en `ARCHITECTURE.md` §8.5 y §13.
+
+### DEC-050 — Iteradores: fases explícitas y protocolo `Iterator[T]`
+- **Estado**: Aceptada (doc) — autoriza el plan por fases de `research/037` §14.3.
+- **Fecha**: 2026-12-19.
+- **Decisión**: los iteradores se implementan por fases, cada una con su PR y tests:
+  0. **Cerrar lo barato**: `loop` como expresión, `break` con valor y rango como valor (exclusivo, como ya se comporta `0..5`); sin `for` estilo C.
+  1. **Protocolo mínimo**: `trait Iterator[T] { fn next(mut self) -> Option[T] }`; `for` consume iteradores; consumidores `collect`/`sum`/`count`.
+  2. **Adapters lazy**: `map`/`filter`/`take`/`enumerate` como métodos default/genéricos monomorfizados sobre structs concretos, no closures empaquetadas en heap, para conservar el coste cero.
+  El iterador de `string` sigue siendo **por bytes** (DEC-020/037); los code points/graphemes son utilidades de `std.text.unicode`, no del tipo `string`.
+- **Alternativas consideradas**: iteradores tipo generator/coroutine desde el inicio (dependen de fibras); closures boxed (coste por ítem incompatible con el objetivo de inlining); iteradores solo en stdlib (no cubren `for` de usuario).
+- **Coste aceptado**: tres PRs incrementales; el protocolo `mut self` puede necesitar ajuste en el parser de parámetros `self`.
+- **Evidencia**: `research/037` §14.1–§14.3; DEC-020/037.
+- **Spec**: pendiente de escribir en `ARCHITECTURE.md` (control de flujo e iteradores).
+
+### DEC-051 — Comptime Zig-style: un solo lenguaje, sin macros separadas
+- **Estado**: Aceptada (doc) — fija el modelo de `ARCHITECTURE.md` §12 y `research/013` §6.
+- **Fecha**: 2026-12-19.
+- **Decisión**: se adopta **comptime estilo Zig**:
+  1. Parámetros comptime (`comptime T: type`, `comptime n: i32`), bloques/expresiones comptime, funciones de tipo que devuelven `type`, bucles y condicionales comptime, y reflexión con builtins (`@type_name`, `@field_count`, etc.).
+  2. Se evalúa en el **type checker antes de elegir backend**; el resultado queda plegado/monomorfizado y VM, C, LLVM y Wasm nunca ven código comptime. Debe producir el mismo resultado en todas las rutas.
+  3. Restricciones: sin I/O de ficheros/red, sin heap de usuario (solo la arena del compilador), sin assembly, sin FFI, sin fibras/canales ni valores de runtime; **branch quota** de 1000 ramas hacia atrás por defecto.
+  4. No hay lenguaje de macros separado ni API de manipulación de tokens/AST; `@deriving`/attributes se construyen sobre reflexión comptime, no sobre proc-macros.
+  5. La superficie concreta usa la sintaxis vigente de Astra (`let`, bloques con llaves, tipos actuales), no los ejemplos antiguos con `val`/`:` de `ARCHITECTURE.md` §12; se actualizará la spec al implementar.
+- **Alternativas consideradas**: proc-macros (lenguaje y toolchain extra); C++ `constexpr` (poder limitado); Nim macros (higiene y coste de compile-time).
+- **Coste aceptado**: evaluador comptime en los dos compiladores + límites de recursión/ramas; la implementación se hará por incrementos (parámetros y folds primero, reflexión/type functions después).
+- **Evidencia**: `ARCHITECTURE.md` §12; `research/013` §6.3–§6.6.
+- **Spec**: sincronizar los ejemplos de `ARCHITECTURE.md` §12 con la sintaxis real.
+
+### DEC-052 — Stdlib curada (~64 módulos) y frontera con paquetes
+- **Estado**: Aceptada (doc) — fija el alcance y el orden, no una API congelada.
+- **Fecha**: 2026-12-19.
+- **Decisión**: se adopta el modelo **curated batteries** de `research/015` §3.3/§9:
+  1. La stdlib cubre las áreas del mapa de §9.1 (`core`, `collections`, `io`, `fs`, `net`, `sync`, `os`, `text`, `math`, `crypto`, `encoding`, `testing`, `time`), con APIs explícitas por módulo; las APIs de plataforma se importan explícitamente (`std.os.linux`).
+  2. Quedan **fuera** de la stdlib los paquetes de dominio o en evolución rápida (`yaml`, `protobuf`, messagepack/cbor, frameworks web, drivers de BD, etc.), que viven como paquetes externos.
+  3. Cada módulo se entrega con su `DEC-NNN` y sus tests; **ninguna API es contrato permanente** hasta que su módulo se marque verificado. La organización es incremental: primero `std.core`/iteradores/colecciones básicas, luego I/O y texto, luego red/sync, luego el resto.
+  4. Donde `research/015` choca con decisiones vigentes, mandan estas: strings = bytes (DEC-013/037; UTF-8 y Unicode en `std.text`/`std.text.unicode`), handles compartidos (DEC-001), ownership/concurrencia (DEC-012/023/038/039). El modelo de valor/COW de colecciones necesitará su propia DEC.
+- **Alternativas consideradas**: stdlib mínima tipo Elm (fuerza paquetes para todo); stdlib máxima tipo Go (compromisos API perpetuos); Deno como inspiración de módulos versionados.
+- **Coste aceptado**: ~64 módulos es trabajo de varios ciclos; `std/...` seguirá rechazado hasta que exista el primer módulo real.
+- **Evidencia**: `research/015` §3.3, §9, §12; DEC-001/013/037/038.
+- **Spec**: pendiente de escribir en `ARCHITECTURE.md` §32 y en el árbol real `std/`.
+
+### DEC-053 — Paquetes: fuente, content-addressed, MVS y `astraea.toml`
+- **Estado**: Aceptada (doc) — fija el modelo de `research/016` y el orden de implementación.
+- **Fecha**: 2026-12-19.
+- **Decisión**:
+  1. **Paquetes fuente por defecto**, con identidad **content-addressed** (hash del archivo fuente); caché binaria opcional, nunca paquetes binarios por plataforma. El formato de archivo incluye manifest, `src/`, tests opcionales, licencia y README.
+  2. El manifest es **`astraea.toml`** (DEC-021): `[dependencies]` con requisitos de versión, dependencias por objetivo `[target.'cfg(os = "linux")'.dependencies]`, y `astraea.lock` para binarios/aplicaciones. Resolución determinista por **MVS**; para bibliotecas el manifest fija mínimos y para binarios el lock fija versiones exactas.
+  3. Seguridad por defecto: verificación de hash del lock (fallo duro), sin `postinstall` por defecto, paquetes con scope; registro/auditoría llegan en fases posteriores.
+  4. **Fase 1 de implementación**: manifest con dependencias, dependencias locales por ruta, MVS, lock y comandos `astraea pkg add/install/remove` (o subcomandos equivalentes); el registro público, git dependencies, workspaces, registros privados y auditoría quedan para fases siguientes. No cambia la CLI actual `run`/`build`/`init`/`version`.
+- **Alternativas consideradas**: paquetes binarios (multiplican artefactos por target); resolución tipo npm sin lock (no determinista); lock obligatorio para bibliotecas (ruido innecesario con MVS).
+- **Coste aceptado**: parser de manifest y resolvedor MVS propios; la primera fase no incluye red ni registro.
+- **Evidencia**: `research/016` §4.5, §5.3, §12 y §13; DEC-021.
+- **Spec**: pendiente de escribir en `ARCHITECTURE.md` §33.
+
