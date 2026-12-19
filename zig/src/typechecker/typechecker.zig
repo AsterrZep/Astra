@@ -357,6 +357,8 @@ pub const TypeChecker = struct {
     /// this registry whether a concrete type carries the trait.
     impls: std.ArrayListUnmanaged(ImplRecord) = .empty,
     generic_stack: std.ArrayListUnmanaged(GenericBinding) = .empty,
+    /// Type-alias nodes currently being resolved (cycle guard, DEC-054).
+    alias_stack: std.ArrayListUnmanaged(u32) = .empty,
     /// The generic fn whose body is being checked (Phase 2.4 step 2b):
     /// call sites whose bindings still mention its parameters are recorded
     /// as pending and resolved per instance.
@@ -766,6 +768,22 @@ pub const TypeChecker = struct {
                         break :blk self.generic_stack.items[g].type_;
                 }
                 if (self.lookup(name)) |sym| {
+                    // Type alias: resolve its target lazily on first use, cache
+                    // the resulting type on the symbol and reject cycles.
+                    if (sym.type_ast) |aidx| {
+                        if (std.meta.activeTag(self.tree.node(aidx)) == .type_alias) {
+                            for (self.alias_stack.items) |a| {
+                                if (a == aidx)
+                                    break :blk self.errorType(loc, "cyclic type alias '{s}'", .{name});
+                            }
+                            self.alias_stack.append(self.a, aidx) catch @panic("OOM");
+                            const al = self.tree.node(aidx).type_alias;
+                            const aliased = self.resolveTypeNode(al.target);
+                            _ = self.alias_stack.pop();
+                            if (!isErrorType(aliased)) sym.type_ = aliased;
+                            break :blk aliased;
+                        }
+                    }
                     // A bare generic struct name is not a type (step 3b).
                     if (sym.is_generic and sym.type_.kind == .struct_ and sym.type_ast != null)
                         break :blk self.errorType(loc, "type '{s}' requires type arguments", .{name});
@@ -2524,7 +2542,7 @@ pub const TypeChecker = struct {
             // checks (method table, `self` binding, trait conformance) are
             // not wired yet, so the blocks are inert: their items are not
             // walked. The seed behaves the same way (typechecker.c).
-            .trait_decl, .impl_decl => self.newType(.void),
+            .trait_decl, .impl_decl, .type_alias => self.newType(.void),
             // Module declarations carry no value: they type as `void`, and the
             // drivers give them their semantics (namespace bindings, `pub`
             // gating — PHASE2_PROGRESS §7). Parsing them must not be a type
@@ -2764,10 +2782,26 @@ pub const TypeChecker = struct {
                     const en = self.pool.enumType(e.name) catch @panic("OOM");
                     self.insert(.{ .name = e.name, .type_ = en, .is_mut = false, .is_fn = false });
                 },
+                .type_alias => |ta| {
+                    self.insert(.{ .name = ta.name, .type_ = self.newType(.unknown), .is_mut = false, .is_fn = false, .type_ast = it });
+                },
                 else => {},
             }
         }
         self.collectTraitDecls(items);
+        // Resolve every alias target even when the alias is unused (unknown
+        // target and cycles are diagnostics, same as the seed).
+        for (items) |it| {
+            if (std.meta.activeTag(self.tree.node(it)) != .type_alias) continue;
+            const ta = self.tree.node(it).type_alias;
+            if (std.mem.indexOfScalar(u32, self.alias_stack.items, it) != null) continue;
+            self.alias_stack.append(self.a, it) catch @panic("OOM");
+            const target = self.resolveTypeNode(ta.target);
+            _ = self.alias_stack.pop();
+            if (!isErrorType(target)) {
+                if (self.lookup(ta.name)) |sym| sym.type_ = target;
+            }
+        }
         // First pass: register signatures and type declarations.
         for (items) |it| {
             switch (self.tree.node(it)) {
@@ -2806,6 +2840,7 @@ pub const TypeChecker = struct {
                 },
                 .struct_decl => self.checkStructDecl(it),
                 .enum_decl => self.checkEnumDecl(it),
+                .type_alias => {},
                 .impl_decl => self.registerImpl(it),
                 else => {},
             }
@@ -2825,7 +2860,7 @@ pub const TypeChecker = struct {
                 // (audit §3.5 surfaced it: "duplicate field" printed
                 // twice, mirror of the seed). Nested declarations still
                 // go through checkNode inside function bodies.
-                .struct_decl, .enum_decl => {},
+                .struct_decl, .enum_decl, .type_alias => {},
                 else => _ = self.checkNode(it),
             }
         }
@@ -3304,6 +3339,7 @@ pub const TypeChecker = struct {
             .trait_decl => |tr| {
                 for (self.tree.extraSlice(tr.items)) |it| self.ownVisit(w, it, stmt_ok);
             },
+            .type_alias => {},
             .return_stmt => |v| {
                 if (v) |vi| self.ownVisit(w, vi, false);
             },

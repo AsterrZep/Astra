@@ -31,6 +31,7 @@ pub const Tag = enum {
     import_decl,
     from_decl,
     trait_decl,
+    type_alias,
     impl_decl,
 
     // Declarations / auxiliary nodes
@@ -102,6 +103,8 @@ pub const TraitDecl = struct { name: []const u8, items: List, is_pub: bool = fal
 /// `impl [TraitName for] Type { fn methods }` (research/001 §12.1 ImplBlock).
 /// `trait_name` is null for an inherent impl; a `<...>` list (step 1, inert
 /// until Phase 2.4 step 2) sits between `impl` and the names.
+/// `type Name = Type`: erased at type-check time; the emitter skips the node.
+pub const TypeAliasDecl = struct { name: []const u8, target: u32 };
 pub const ImplDecl = struct { trait_name: ?[]const u8, type_name: []const u8, items: List, generics: List = .{ .start = 0, .len = 0 } };
 pub const VarDecl = struct { name: []const u8, type_node: ?u32, value: ?u32, is_mut: bool, is_pub: bool = false };
 /// `import ImportPath ("as" Identifier)?` (research/001 §12.1). `path` is the
@@ -179,6 +182,7 @@ pub const Node = union(Tag) {
     import_decl: ImportDecl,
     from_decl: FromDecl,
     trait_decl: TraitDecl,
+    type_alias: TypeAliasDecl,
     impl_decl: ImplDecl,
     param: Param,
     field_decl: FieldDecl,
@@ -389,6 +393,10 @@ pub const Tree = struct {
                 try writer.print("{s}Trait({s})\n", .{ if (t.is_pub) "Pub" else "", t.name });
                 try self.dumpGenerics(writer, t.generics, depth);
                 for (self.extraSlice(t.items)) |c| try self.dumpNode(writer, c, depth + 1);
+            },
+            .type_alias => |ta| {
+                try writer.print("TypeAlias({s})\n", .{ta.name});
+                try self.dumpNode(writer, ta.target, depth + 1);
             },
             .impl_decl => |im| {
                 try writer.writeAll("Impl(");

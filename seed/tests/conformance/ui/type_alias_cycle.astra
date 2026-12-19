@@ -1,0 +1,6 @@
+// Alias cycles are rejected at type-check time.
+// EXPECT-ERROR: cyclic type alias 'A'
+type A = B
+type B = A
+
+fn main() {}

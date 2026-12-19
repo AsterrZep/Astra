@@ -554,6 +554,8 @@ pub const Emitter = struct {
     structs: std.StringHashMap(StructLayout),
     /// Layouts de enums de usuario (M2.c): variantes, payloads y descriptores.
     enums: std.StringHashMap(EnumLayout),
+    /// `type Name = Type` aliases, resolved when mapping AST annotations.
+    aliases: std.StringHashMap(u32),
     /// Nombre de variante → enum + índice (constructores pelones `Circle(x)`).
     variant_map: std.StringHashMap(VariantRef),
     /// Contextos de loop activos (break/continue).
@@ -638,6 +640,7 @@ pub const Emitter = struct {
             .globals = std.StringHashMap(GlobalInfo).init(a),
             .structs = std.StringHashMap(StructLayout).init(a),
             .enums = std.StringHashMap(EnumLayout).init(a),
+            .aliases = std.StringHashMap(u32).init(a),
             .variant_map = std.StringHashMap(VariantRef).init(a),
             .r_set_file = undefined,
             .r_init = undefined,
@@ -704,6 +707,7 @@ pub const Emitter = struct {
         c.LLVMContextDispose(self.ctx);
         self.fns.deinit();
         self.globals.deinit();
+        self.aliases.deinit();
         for (self.scopes.items) |*s| s.deinit();
         self.scopes.deinit(self.a);
         self.frame_owned.deinit(self.a);
@@ -1906,7 +1910,7 @@ pub const Emitter = struct {
                     self.ensureOpenBlock();
                     self.emitGlobalDecl(it);
                 },
-                .struct_decl, .enum_decl => {}, // layout ya registrado en la pasada 0 (M2.b/M2.c)
+                .struct_decl, .enum_decl, .type_alias => {}, // layout ya registrado en la pasada 0 (M2.b/M2.c)
                 // `trait_decl` es solo firmas; `impl_decl` ya emitió sus
                 // métodos en la pasada 3 (espejo del emitter bytecode).
                 .trait_decl, .impl_decl => {},
@@ -2033,7 +2037,7 @@ pub const Emitter = struct {
             .return_stmt => self.emitReturn(idx),
             .block => _ = self.emitBlockValue(idx),
             .match_expr => _ = self.emitMatch(idx),
-            .struct_decl, .enum_decl => {}, // sin efecto en runtime; sólo se registran layouts de nivel superior
+            .struct_decl, .enum_decl, .type_alias => {}, // sin efecto en runtime; sólo se registran layouts de nivel superior
             else => _ = self.emitExpr(idx),
         }
         if (!self.isTerminated()) {
@@ -4972,9 +4976,24 @@ pub const Emitter = struct {
         return null;
     }
 
+    fn resolveAliasNode(self: *Emitter, node: u32) u32 {
+        var cur = node;
+        var guard: u8 = 0;
+        while (guard < 64) : (guard += 1) {
+            switch (self.tree.node(cur)) {
+                .type_ident => |t| {
+                    const target = self.aliases.get(t.name) orelse break;
+                    cur = target;
+                },
+                else => break,
+            }
+        }
+        return cur;
+    }
+
     fn scalarM0Ty(self: *Emitter, node: ?u32) ?Ty {
         const ni = node orelse return null;
-        switch (self.tree.node(ni)) {
+        switch (self.tree.node(self.resolveAliasNode(ni))) {
             .type_ident => |t| {
                 if (std.mem.eql(u8, t.name, "i32") or std.mem.eql(u8, t.name, "i64") or
                     std.mem.eql(u8, t.name, "u32") or std.mem.eql(u8, t.name, "u64")) return .i64_;
@@ -4997,7 +5016,8 @@ pub const Emitter = struct {
     /// arrays…) para conservar el `sname` cuando el payload es un struct.
     fn boxedM0Ty(self: *Emitter, node: ?u32) ?Annot {
         const ni = node orelse return null;
-        switch (self.tree.node(ni)) {
+        const ri = self.resolveAliasNode(ni);
+        switch (self.tree.node(ri)) {
             .type_optional => |inner| {
                 if (self.scalarM0Ty(inner)) |t| {
                     return .{ .ty = if (isPairPayload(t)) .pair_ else .boxed_, .payload = t };
@@ -5025,7 +5045,8 @@ pub const Emitter = struct {
     fn annotTy(self: *Emitter, node: ?u32) ?Annot {
         if (self.scalarM0Ty(node)) |t| return .{ .ty = t, .payload = null };
         const ni = node orelse return null;
-        switch (self.tree.node(ni)) {
+        const ri = self.resolveAliasNode(ni);
+        switch (self.tree.node(ri)) {
             .type_ident => |t| {
                 // Nombre de un struct declarado → su layout (M2.b); de un
                 // enum declarado → valor de enum (M2.c). Un `Box<i32>` ya
@@ -5055,7 +5076,7 @@ pub const Emitter = struct {
             },
             else => {},
         }
-        return self.boxedM0Ty(node);
+        return self.boxedM0Ty(ri);
     }
 
     /// Tipo del payload de un `boxed_` inferido estructuralmente (los `T?`
@@ -5413,6 +5434,14 @@ pub const Emitter = struct {
     /// print/eq leen el def del propio objeto igual que en el VM (s->def) y
     /// no necesita estado compilado.
     fn registerDecls(self: *Emitter, items: []const u32) void {
+        // Type aliases are erased by the checker; keep the AST mapping so
+        // annotTy/scalarM0Ty resolve alias names in annotations.
+        for (items) |it| {
+            if (std.meta.activeTag(self.tree.node(it)) == .type_alias) {
+                const ta = self.tree.node(it).type_alias;
+                self.aliases.put(ta.name, ta.target) catch @panic("OOM");
+            }
+        }
         // 0a: nombres — placeholder para que annotTy resuelva referencias
         // cruzadas entre structs (P { q: Q } con Q declarada después). La
         // declaración genérica fuente no tiene layout propio (sus campos son

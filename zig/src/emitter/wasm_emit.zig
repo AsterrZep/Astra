@@ -124,6 +124,8 @@ pub const WasmEmitter = struct {
     a: std.mem.Allocator,
     tree: *const ast.Tree,
     structs: std.ArrayListUnmanaged(StructInfo) = .empty,
+    /// `type Name = Type` aliases, resolved when checking annotations.
+    aliases: std.StringHashMapUnmanaged(u32) = .empty,
     fns: std.ArrayListUnmanaged(FnSig) = .empty,
 
     /// Unique Wasm i64 local slot allocated per AST node (`param`, `var_decl`, `const_decl`, `for_expr`).
@@ -247,9 +249,24 @@ pub const WasmEmitter = struct {
         return null;
     }
 
+    fn resolveAliasNode(self: *const WasmEmitter, type_node_idx: u32) u32 {
+        var cur = type_node_idx;
+        var guard: u8 = 0;
+        while (guard < 64) : (guard += 1) {
+            switch (self.tree.node(cur)) {
+                .type_ident => |ti| {
+                    const target = self.aliases.get(ti.name) orelse break;
+                    cur = target;
+                },
+                else => break,
+            }
+        }
+        return cur;
+    }
+
     /// Strict type gate: maps AST type nodes to `ValType`.
     fn checkTypeNode(self: *const WasmEmitter, type_node_idx: u32) EmitError!ValType {
-        switch (self.tree.node(type_node_idx)) {
+        switch (self.tree.node(self.resolveAliasNode(type_node_idx))) {
             .type_ident => |ti| {
                 if (ti.generics.len != 0 or ti.inst_name.len != 0) return error.UnsupportedType;
                 if (std.mem.eql(u8, ti.name, "i32") or
@@ -1638,6 +1655,7 @@ pub const WasmEmitter = struct {
                         .field_count = @intCast(fslice.len),
                     });
                 },
+                .type_alias => |ta| try self.aliases.put(self.a, ta.name, ta.target),
                 else => {},
             }
         }
@@ -1660,7 +1678,7 @@ pub const WasmEmitter = struct {
         var has_main = false;
         for (items) |item_idx| {
             switch (self.tree.node(item_idx)) {
-                .struct_decl => {},
+                .struct_decl, .type_alias => {},
                 .fn_decl => |fd| {
                     if (fd.generics.len != 0) return error.UnsupportedNode;
                     const params = self.tree.extraSlice(fd.params);

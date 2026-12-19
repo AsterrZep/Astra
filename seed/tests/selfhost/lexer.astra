@@ -54,7 +54,7 @@ fn is_hex(c: string) -> bool {
 // the caller prints prefix + lexeme in one go.
 fn keyword_kind(word: string) -> string {
     return match word {
-        "and" | "as" | "break" | "comptime" | "const" | "continue" | "else" | "enum" | "err" | "false" | "fn" | "for" | "from" | "if" | "impl" | "import" | "in" | "let" | "match" | "mod" | "mut" | "none" | "not" | "ok" | "option" | "or" | "pub" | "result" | "return" | "some" | "struct" | "trait" | "true" | "use" | "var" | "while" => "KEYWORD:",
+        "and" | "as" | "break" | "comptime" | "const" | "continue" | "else" | "enum" | "err" | "false" | "fn" | "for" | "from" | "if" | "impl" | "import" | "in" | "let" | "match" | "mod" | "mut" | "none" | "not" | "ok" | "option" | "or" | "pub" | "result" | "return" | "some" | "struct" | "trait" | "true" | "type" | "use" | "var" | "while" => "KEYWORD:",
         _ => "IDENT:"
     }
 }

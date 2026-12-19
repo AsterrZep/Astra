@@ -1,0 +1,22 @@
+// Type aliases are erased at type-check time: a use of the alias is the same
+// type as its target in both compilers and all backends.
+// EXPECT: 31
+// EXPECT: true
+type Count = i32
+type Pair = Count
+
+struct Point {
+    x: Count
+    y: Pair
+}
+
+fn twice(n: Count) -> Pair {
+    return n + n
+}
+
+fn main() {
+    let p = Point{x: 10, y: 11}
+    let total: Pair = twice(p.x) + p.y
+    print(total)
+    print(true)
+}

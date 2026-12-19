@@ -193,7 +193,7 @@ pub const Parser = struct {
     fn isSyncToken(tag: lexer.Tag) bool {
         return switch (tag) {
             .semicolon, .rbrace => true,
-            .kw_fn, .kw_struct, .kw_enum, .kw_trait, .kw_impl, .kw_let, .kw_const, .kw_use, .kw_if, .kw_while, .kw_for, .kw_return, .kw_break, .kw_continue => true,
+            .kw_fn, .kw_struct, .kw_enum, .kw_trait, .kw_type, .kw_impl, .kw_let, .kw_const, .kw_use, .kw_if, .kw_while, .kw_for, .kw_return, .kw_break, .kw_continue => true,
             else => false,
         };
     }
@@ -394,6 +394,7 @@ pub const Parser = struct {
         if (self.match(.kw_struct)) return try self.parseStructDecl(is_pub);
         if (self.match(.kw_enum)) return try self.parseEnumDecl(is_pub);
         if (self.match(.kw_trait)) return try self.parseTraitDecl(is_pub);
+        if (self.match(.kw_type)) return try self.parseTypeAlias();
         if (self.match(.kw_impl)) return try self.parseImplBlock();
         if (self.match(.kw_const)) return try self.parseVarDecl(true, is_pub);
         if (self.match(.kw_let)) return try self.parseVarDecl(false, false);
@@ -689,6 +690,16 @@ pub const Parser = struct {
         };
         const list = try self.tree.addExtra(params.items);
         return self.add(.{ .fn_decl = .{ .name = name, .params = list, .ret = ret, .body = body, .is_pub = is_pub, .generics = generics } }, loc);
+    }
+
+    fn parseTypeAlias(self: *Parser) anyerror!u32 {
+        const loc = self.previous.loc;
+        try self.expectMsg(.identifier, "type alias name");
+        const name = self.previous.text;
+        try self.expectMsg(.eq, "'=' in type alias");
+        const target = try self.parseType();
+        self.optionalSemi();
+        return self.add(.{ .type_alias = .{ .name = name, .target = target } }, loc);
     }
 
     fn parseStructDecl(self: *Parser, is_pub: bool) anyerror!u32 {

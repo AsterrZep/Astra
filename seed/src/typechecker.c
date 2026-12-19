@@ -1001,6 +1001,18 @@ static Type *resolve_type_node(TypeChecker *tc, Node *node) {
 
         /* Check for struct/enum types in symbol table */
         Symbol *sym = symbol_table_lookup(tc->symbols, name);
+        if (sym && sym->type_ast && sym->type_ast->kind == NODE_TYPE_ALIAS) {
+            Node *al = sym->type_ast;
+            if (al->as.type_alias.resolving)
+                return tc_error_type(tc, node->loc,
+                                     "cyclic type alias '%.*s'",
+                                     (int)name.len, name.str);
+            al->as.type_alias.resolving = true;
+            Type *aliased = resolve_type_node(tc, al->as.type_alias.target);
+            al->as.type_alias.resolving = false;
+            if (!type_is_error(aliased)) sym->type = aliased;
+            return aliased;
+        }
         if (sym && sym->type) {
             /* The declaration exists but its `<...>` list was omitted. */
             if (sym->is_generic && sym->type->kind == TYPE_STRUCT)
@@ -3440,6 +3452,17 @@ static void declare_type_decls(TypeChecker *tc, Node *module) {
                 .def_loc = item->loc,
             };
             symbol_table_insert(tc->symbols, sym);
+        } else if (item->kind == NODE_TYPE_ALIAS) {
+            Type *ph = type_new(tc->arena, TYPE_UNKNOWN);
+            Symbol sym = {
+                .name    = item->as.type_alias.name,
+                .type    = ph,
+                .is_mut  = false,
+                .is_fn   = false,
+                .type_ast = item,
+                .def_loc = item->loc,
+            };
+            symbol_table_insert(tc->symbols, sym);
         }
     }
 }
@@ -3500,6 +3523,22 @@ static void collect_trait_decls(TypeChecker *tc, Node *module) {
 static void typecheck_module_pass(TypeChecker *tc, Node *module) {
     declare_type_decls(tc, module);
     collect_trait_decls(tc, module);
+    /* Type aliases are erased but their targets must resolve even when the
+     * alias is never used. declare_type_decls already bound every alias name,
+     * so forward references and chains resolve here. */
+    for (size_t i = 0; i < module->as.module.items.len; i++) {
+        Node *item = module->as.module.items.data[i];
+        if (item->kind != NODE_TYPE_ALIAS) continue;
+        Node *al = item;
+        if (al->as.type_alias.resolving) continue;
+        al->as.type_alias.resolving = true;
+        Type *target = resolve_type_node(tc, al->as.type_alias.target);
+        al->as.type_alias.resolving = false;
+        if (!type_is_error(target)) {
+            Symbol *sym = symbol_table_lookup(tc->symbols, al->as.type_alias.name);
+            if (sym) sym->type = target;
+        }
+    }
     for (size_t i = 0; i < module->as.module.items.len; i++) {
         Node *item = module->as.module.items.data[i];
         switch (item->kind) {
@@ -3560,6 +3599,9 @@ static void typecheck_module_pass(TypeChecker *tc, Node *module) {
             break;
         case NODE_ENUM_DECL:
             typecheck_enum_decl(tc, item);
+            break;
+        case NODE_TYPE_ALIAS:
+            /* Resolved above; aliases have no runtime form. */
             break;
         case NODE_IMPL:
             /* Phase 2.4 step 1: a block with `<...>` stays inert. */
@@ -3726,6 +3768,7 @@ static void typecheck_module_body(TypeChecker *tc, Node *module) {
             break;
         case NODE_STRUCT_DECL:
         case NODE_ENUM_DECL:
+        case NODE_TYPE_ALIAS:
             /* Bodies were fully checked in typecheck_module_pass; the
              * `default` path re-checked them and duplicated every
              * diagnostic (audit §3.5 surfaced it: "duplicate field"
@@ -3950,6 +3993,7 @@ static Type *typecheck_node(TypeChecker *tc, Node *node) {
     }
     case NODE_STRUCT_DECL:  typecheck_struct_decl(tc, node); return type_new(tc->arena, TYPE_VOID);
     case NODE_ENUM_DECL:    typecheck_enum_decl(tc, node); return type_new(tc->arena, TYPE_VOID);
+    case NODE_TYPE_ALIAS:   return type_new(tc->arena, TYPE_VOID);
     case NODE_VAR_DECL:     typecheck_var_decl(tc, node); return type_new(tc->arena, TYPE_VOID);
     case NODE_CONST_DECL:   typecheck_const_decl(tc, node); return type_new(tc->arena, TYPE_VOID);
 
@@ -4766,6 +4810,7 @@ static void own_visit(OwnWalk *w, Node *n, bool stmt_ok) {
     case NODE_TYPE_IDENT: case NODE_TYPE_OPTIONAL: case NODE_TYPE_ARRAY:
     case NODE_TYPE_FN: case NODE_TYPE_PARAM:
     case NODE_STRUCT_DECL: case NODE_ENUM_DECL: case NODE_PAYLOAD:
+    case NODE_TYPE_ALIAS:
     case NODE_USE: case NODE_IMPORT: case NODE_FROM: case NODE_IMPORT_ITEM:
     case NODE_PATTERN_WILDCARD: case NODE_OPTIONAL_CHAIN:
         break;
