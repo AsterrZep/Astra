@@ -10,6 +10,10 @@ arrays/len_array.astra  UnknownFunction
 blocks/if_value.astra  UnknownIdentifier
 blocks/tail_compound_multiline.astra  UnsupportedNode
 blocks/tail_expression.astra  UnknownIdentifier
+codegen/c_keyword_fields.astra  UnsupportedNode
+codegen/fn_value_print.astra  UnknownIdentifier
+codegen/global_before_define.astra  UnsupportedNode
+codegen/read_file_directory.astra  UnknownFunction
 enums/bind_catch_all.astra  UnsupportedNode
 enums/enum_print.astra  UnsupportedNode
 enums/guard_with_binding.astra  UnsupportedNode
