@@ -874,9 +874,9 @@ static inline AstraValue astra_builtin_to_string(AstraValue *args, uint8_t argc)
 
 /* ---------- Built-in: read_file (DEC-014, research/028 PR2) ----------
  *
- * read_file(path: string) -> string. Every failure mode collapses into one
- * message (`cannot open file '<path>'`) so the VM, this backend and LLVM
- * report identical text (sweep_emit_c.sh compares VM vs C output). */
+ * read_file(path: string) -> string. Open failures report
+ * `cannot open file '<path>'`; read failures report `cannot read file '<path>'`
+ * (DEC-048) so the VM, this backend and LLVM stay byte-identical. */
 static inline AstraValue astra_builtin_read_file(AstraValue *args, uint8_t argc) {
     if (argc != 1)
         astra_errorf("expected 1 argument but got %u", (unsigned)argc);
@@ -923,7 +923,7 @@ static inline AstraValue astra_builtin_read_file(AstraValue *args, uint8_t argc)
     fclose(f);
     if (io_err) {
         free(buf);
-        astra_errorf("cannot open file '%s'", path);
+        astra_errorf("cannot read file '%s'", path);
         return astra_nil(); /* not reached */
     }
     AstraValue r = astra_string_new(buf, (int64_t)len);

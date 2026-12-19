@@ -614,7 +614,7 @@ static bool builtin_read_file(VM *vm, Value *args, uint8_t argc, uint32_t line, 
     bool io_err = ferror(f) != 0;
     fclose(f);
     if (io_err) {
-        vm_runtime_error(vm, line, "cannot open file '%s'", path);
+        vm_runtime_error(vm, line, "cannot read file '%s'", path);
         return false;
     }
     buf[len] = '\0';

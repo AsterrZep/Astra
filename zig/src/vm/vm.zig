@@ -1630,8 +1630,11 @@ pub const VM = struct {
             return null;
         }
         const io = std.Io.Threaded.global_single_threaded.io();
-        const data = std.Io.Dir.cwd().readFileAlloc(io, p.string, self.a, .unlimited) catch {
-            _ = self.rt(line, "cannot open file '{s}'", .{p.string});
+        const data = std.Io.Dir.cwd().readFileAlloc(io, p.string, self.a, .unlimited) catch |err| {
+            if (err == error.IsDir or err == error.InputOutput)
+                _ = self.rt(line, "cannot read file '{s}'", .{p.string})
+            else
+                _ = self.rt(line, "cannot open file '{s}'", .{p.string});
             return null;
         };
         return bc.vString(data);

@@ -8,5 +8,8 @@ Node *node_new(Arena *a, NodeKind kind, SrcLoc loc) {
 }
 
 void srcloc_print(SrcLoc loc) {
-    fprintf(stderr, "%s:%u:%u", loc.filename ? loc.filename : "<unknown>", loc.line, loc.column);
+    const char *fn = loc.filename ? loc.filename : "<unknown>";
+    size_t n = 0;
+    while (n < 256 && fn[n] != '\0') n++;
+    fprintf(stderr, "%.*s:%u:%u", (int)n, fn, loc.line, loc.column);
 }

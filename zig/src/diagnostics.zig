@@ -97,8 +97,9 @@ pub fn emit(sink: ?*Sink, file: []const u8, span: lexer.Loc, comptime fmt: []con
 /// `file:line: error: msg`, `file: error: msg` and `error: msg` as location
 /// information runs out. Writes what fits and truncates the tail rather than
 /// dropping the location.
-pub fn format(buf: []u8, file: []const u8, span: lexer.Loc, msg: []const u8) []u8 {
+pub fn format(buf: []u8, file_raw: []const u8, span: lexer.Loc, msg: []const u8) []u8 {
     var w = std.Io.Writer.fixed(buf);
+    const file = if (file_raw.len > 256) file_raw[0..256] else file_raw;
     if (file.len > 0) w.print("{s}:", .{file}) catch {};
     if (span.line > 0) {
         if (span.col > 0) {
