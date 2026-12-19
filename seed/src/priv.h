@@ -33,6 +33,7 @@ struct StringTable {
     InternedString *entries;
     size_t          capacity;
     size_t          count;
+    uint32_t        hash_seed;   /* per-process nonce (M7) */
 };
 
 /* -----------------------------------------------------------
@@ -153,6 +154,12 @@ struct Emitter {
     Value        *constants;
     size_t         const_len;
     size_t         const_cap;
+
+    /* String-constant index (M8): open-addressed map from string content to
+     * the constant index. Avoids the O(n^2) pool scan for every global ref. */
+    uint32_t      *str_const_slots;
+    size_t         str_const_cap;
+    size_t         str_const_count;
 
     Local          locals[EMITTER_MAX_LOCALS];
     uint16_t       local_count;
@@ -311,13 +318,19 @@ static inline size_t align_up(size_t value, size_t align) {
     return (value + mask) & ~mask;
 }
 
-static inline uint32_t fnv1a(const char *data, size_t len) {
-    uint32_t h = 2166136261u;
+static inline uint32_t fnv1a_seeded(const char *data, size_t len, uint32_t seed) {
+    uint32_t h = 2166136261u ^ seed;
     for (size_t i = 0; i < len; i++) {
         h ^= (uint8_t)data[i];
         h *= 16777619u;
     }
+    /* Mix once more so the seed changes every output bit. */
+    h ^= h >> 16; h *= 0x7feb352du; h ^= h >> 15;
     return h;
+}
+
+static inline uint32_t fnv1a(const char *data, size_t len) {
+    return fnv1a_seeded(data, len, 0u);
 }
 
 /* -----------------------------------------------------------

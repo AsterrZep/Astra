@@ -1,0 +1,9 @@
+// M3 (DEC-045): a derived binding `let y = arr[0]` is an alias of the live
+// container, so transferring y is rejected.
+// EXPECT-ERROR: cannot transfer 'y': value is aliased by 'arr'
+fn main() {
+    let mut arr = [[1, 2], [3, 4]];
+    let y = arr[0];
+    transfer(y);
+    print(arr[0][0]);
+}

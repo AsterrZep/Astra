@@ -178,8 +178,20 @@ pub fn main(init: std.process.Init) !void {
     }
 
     const dir = std.Io.Dir.cwd();
-    const source = dir.readFileAlloc(io, file, allocator, .limited(1 << 26)) catch |err| {
-        std.debug.print("error: cannot read {s}: {s}\n", .{ file, @errorName(err) });
+    const max_input: usize = blk: {
+        if (init.environ_map.get("ASTRA_MAX_INPUT_BYTES")) |raw| {
+            if (std.fmt.parseInt(usize, raw, 10)) |v| {
+                if (v > 0) break :blk v;
+            } else |_| {}
+        }
+        break :blk 1 << 26;
+    };
+    const source = dir.readFileAlloc(io, file, allocator, .limited(max_input)) catch |err| {
+        if (err == error.StreamTooLong) {
+            std.debug.print("error: input file '{s}' exceeds maximum size of {d} bytes\n", .{ file, max_input });
+        } else {
+            std.debug.print("error: cannot read {s}: {s}\n", .{ file, @errorName(err) });
+        }
         std.process.exit(2);
     };
     defer allocator.free(source);

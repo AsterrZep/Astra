@@ -1,0 +1,4 @@
+// B2: function values print as <fn> on both VM and C paths.
+// EXPECT: <fn>
+fn f() {}
+fn main() { print(f); }

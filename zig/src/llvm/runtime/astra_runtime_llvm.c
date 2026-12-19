@@ -589,7 +589,7 @@ void *astra_llvm_read_file(unsigned line, const void *ppath) {
     fclose(f);
     if (io_err) {
         char msg[192];
-        snprintf(msg, sizeof msg, "cannot open file '%s'", path);
+        snprintf(msg, sizeof msg, "cannot read file '%s'", path);
         free(buf);
         free(path);
         astra_llvm_fail(line, msg);

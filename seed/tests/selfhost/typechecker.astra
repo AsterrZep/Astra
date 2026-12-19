@@ -693,7 +693,11 @@ fn tc_expr(node: i64) -> i64 {
             c = tree.next[c];
         }
         if n != want {
-            tc_err(node, "expected " + to_string(want) + " arguments, got " + to_string(n));
+            if want == 1 {
+                tc_err(node, "expected 1 argument, got " + to_string(n));
+            } else {
+                tc_err(node, "expected " + to_string(want) + " arguments, got " + to_string(n));
+            }
             return tc_prim(17);
         }
         let mut p = tcv_tps.a[ct];
@@ -1157,7 +1161,11 @@ fn tc_method_call(node: i64, mrow: i64) -> i64 {
         c = tree.next[c];
     }
     if n != want {
-        tc_err(node, "expected " + to_string(want) + " arguments, got " + to_string(n));
+        if want == 1 {
+            tc_err(node, "expected 1 argument, got " + to_string(n));
+        } else {
+            tc_err(node, "expected " + to_string(want) + " arguments, got " + to_string(n));
+        }
         return tc_prim(17);
     }
     let mut p = tcv_tps.nxt[tcv_tps.a[fn_t]];

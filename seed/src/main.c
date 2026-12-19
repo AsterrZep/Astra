@@ -1,4 +1,6 @@
+#define _POSIX_C_SOURCE 200809L
 #include "priv.h"
+#include <sys/stat.h>
 #include "codegen.h"
 #include "constructs/construct.h"
 #include <stdio.h>
@@ -24,6 +26,17 @@ static void print_usage(const char *prog) {
         prog);
 }
 
+/* B5: input ceiling (default 64 MiB; ASTRA_MAX_INPUT_BYTES overrides). */
+static size_t max_input_bytes(void) {
+    const char *env = getenv("ASTRA_MAX_INPUT_BYTES");
+    if (env && *env) {
+        char *end = NULL;
+        unsigned long long v = strtoull(env, &end, 10);
+        if (end && *end == '\0' && v > 0) return (size_t)v;
+    }
+    return (size_t)64 * 1024 * 1024;
+}
+
 /* Read entire file into a malloc'd buffer.
  * Caller must free(*out_src) when done.
  * Returns 0 on success, -1 on error. */
@@ -31,6 +44,22 @@ static int read_file(const char *filename, char **out_src, size_t *out_len) {
     FILE *f = fopen(filename, "rb");
     if (!f) {
         fprintf(stderr, "error: cannot open file '%s'\n", filename);
+        return -1;
+    }
+
+    /* A directory opens successfully in glibc (M9): require a regular file. */
+    struct stat st;
+    if (fstat(fileno(f), &st) != 0 || !S_ISREG(st.st_mode)) {
+        fprintf(stderr, "error: '%s' is not a regular file\n", filename);
+        fclose(f);
+        return -1;
+    }
+
+    size_t max_input = max_input_bytes();
+    if ((unsigned long long)st.st_size > (unsigned long long)max_input) {
+        fprintf(stderr, "error: input file '%s' exceeds maximum size of %zu bytes\n",
+                filename, max_input);
+        fclose(f);
         return -1;
     }
 

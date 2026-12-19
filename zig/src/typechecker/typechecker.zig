@@ -199,6 +199,8 @@ const OwnEntry = struct {
     alive: bool = true,
     alias: []const u8 = "",
     alias_is_closure: bool = false,
+    is_param: bool = false,
+    is_const: bool = false,
     decl_mark: usize = 0,
 };
 
@@ -209,12 +211,14 @@ const OwnMark = struct {
     saved_moved: bool = false,
     saved_alias: []const u8 = "",
     saved_alias_closure: bool = false,
+    saved_is_param: bool = false,
+    saved_is_const: bool = false,
     saved_decl_mark: usize = 0,
     saved_entry: usize = 0,
 };
 
 const own_max_entries = 512;
-const own_max_marks = 256;
+const own_max_marks = 512;
 
 const OwnWalk = struct {
     entries: [own_max_entries]OwnEntry = undefined,
@@ -225,6 +229,8 @@ const OwnWalk = struct {
     lambda_depth: usize = 0,
     closure_name: []const u8 = "",
     has_closure_name: bool = false,
+    limit_reported: bool = false,
+    loop_recheck: bool = false,
 };
 
 fn ownFindIdx(w: *OwnWalk, name: []const u8) ?usize {
@@ -236,8 +242,15 @@ fn ownFindIdx(w: *OwnWalk, name: []const u8) ?usize {
     return null;
 }
 
-fn ownDeclare(w: *OwnWalk, name: []const u8) void {
-    if (w.n_marks >= own_max_marks or w.n_entries >= own_max_entries) return;
+fn ownDeclareEx(self: *TypeChecker, w: *OwnWalk, name: []const u8, loc: lexer.Loc, is_param: bool, is_const: bool) void {
+    if (w.n_marks >= own_max_marks or w.n_entries >= own_max_entries) {
+        // M6: never degrade silently past the table cap.
+        if (!w.limit_reported) {
+            self.errFmt(loc, "too many bindings for ownership analysis", .{});
+            w.limit_reported = true;
+        }
+        return;
+    }
     const mark_idx = w.n_marks;
     if (ownFindIdx(w, name)) |ei| {
         const e = &w.entries[ei];
@@ -248,6 +261,8 @@ fn ownDeclare(w: *OwnWalk, name: []const u8) void {
             .saved_moved         = e.moved,
             .saved_alias         = e.alias,
             .saved_alias_closure = e.alias_is_closure,
+            .saved_is_param      = e.is_param,
+            .saved_is_const      = e.is_const,
             .saved_decl_mark     = e.decl_mark,
             .saved_entry         = ei,
         };
@@ -255,14 +270,20 @@ fn ownDeclare(w: *OwnWalk, name: []const u8) void {
         e.moved = false;
         e.alias = "";
         e.alias_is_closure = false;
+        e.is_param = is_param;
+        e.is_const = is_const;
         e.decl_mark = mark_idx;
     } else {
         const ei = w.n_entries;
         w.marks[mark_idx] = .{ .name = name, .existed = false, .saved_entry = ei };
-        w.entries[ei] = .{ .name = name, .state = .unique, .moved = false, .alive = true, .decl_mark = mark_idx };
+        w.entries[ei] = .{ .name = name, .state = .unique, .moved = false, .alive = true, .is_param = is_param, .is_const = is_const, .decl_mark = mark_idx };
         w.n_entries += 1;
     }
     w.n_marks += 1;
+}
+
+fn ownDeclare(self: *TypeChecker, w: *OwnWalk, name: []const u8, loc: lexer.Loc) void {
+    ownDeclareEx(self, w, name, loc, false, false);
 }
 
 fn ownPopTo(w: *OwnWalk, depth: usize) void {
@@ -275,6 +296,8 @@ fn ownPopTo(w: *OwnWalk, depth: usize) void {
             e.moved = m.saved_moved;
             e.alias = m.saved_alias;
             e.alias_is_closure = m.saved_alias_closure;
+            e.is_param = m.saved_is_param;
+            e.is_const = m.saved_is_const;
             e.decl_mark = m.saved_decl_mark;
         } else {
             w.entries[m.saved_entry].alive = false;
@@ -697,6 +720,10 @@ pub const TypeChecker = struct {
                 const bound = self.tree.node(bi).type_ident.name;
                 if (self.findTrait(bound) == null)
                     self.errFmt(self.tree.loc(bi), "unknown trait '{s}'", .{bound});
+            }
+            if (self.generic_stack.items.len >= 32) {
+                self.errFmt(self.tree.loc(g), "too many generic bindings (max 32)", .{});
+                break;
             }
             const pt = self.pool.paramType(tp.name, owner) catch @panic("OOM");
             self.generic_stack.append(self.a, .{ .name = tp.name, .type_ = pt }) catch @panic("OOM");
@@ -1226,6 +1253,8 @@ pub const TypeChecker = struct {
     fn checkGenericCall(self: *TypeChecker, callee_idx: u32, args: ast.List, loc: lexer.Loc, fn_idx: u32, fn_type: *Type, fname: []const u8) *Type {
         const arg_slice = self.tree.extraSlice(args);
         if (arg_slice.len != fn_type.params.len) {
+            if (fn_type.params.len == 1)
+                return self.errorType(loc, "expected 1 argument, got {d}", .{arg_slice.len});
             return self.errorType(loc, "expected {d} arguments, got {d}", .{ fn_type.params.len, arg_slice.len });
         }
 
@@ -1338,7 +1367,7 @@ pub const TypeChecker = struct {
             std.mem.eql(u8, self.tree.node(callee_idx).identifier, "transfer"))
         {
             if (arg_slice.len != 1) {
-                return self.errorType(loc, "expected 1 arguments, got {d}", .{arg_slice.len});
+                return self.errorType(loc, "expected 1 argument, got {d}", .{arg_slice.len});
             }
             const arg_idx = arg_slice[0];
             if (!isTag(self.tree.node(arg_idx), .identifier)) {
@@ -1398,6 +1427,8 @@ pub const TypeChecker = struct {
                     self.tree.nodes.items[callee_idx].field_access.method = m.global;
                     const want = m.fn_type.params.len - 1;
                     if (arg_slice.len != want) {
+                        if (want == 1)
+                            return self.errorType(loc, "expected 1 argument, got {d}", .{arg_slice.len});
                         return self.errorType(loc, "expected {d} arguments, got {d}", .{ want, arg_slice.len });
                     }
                     for (arg_slice, 0..) |arg, i| {
@@ -1454,6 +1485,8 @@ pub const TypeChecker = struct {
             return self.errorType(self.tree.loc(callee_idx), "cannot call non-function type {s}", .{callee.kind.name()});
         }
         if (arg_slice.len != callee.params.len) {
+            if (callee.params.len == 1)
+                return self.errorType(loc, "expected 1 argument, got {d}", .{arg_slice.len});
             return self.errorType(loc, "expected {d} arguments, got {d}", .{ callee.params.len, arg_slice.len });
         }
         for (arg_slice, 0..) |arg, i| {
@@ -2143,6 +2176,10 @@ pub const TypeChecker = struct {
         if (self.fn_depth > 0 and self.builtinRedeclareError(self.tree.loc(fn_idx), f.name)) return;
 
         const params = self.tree.extraSlice(f.params);
+        if (params.len > 255) {
+            self.errFmt(self.tree.loc(fn_idx), "too many parameters (max 255)", .{});
+            return;
+        }
 
         // Phase 2.4 step 2a: `<T>` binds as `.param` for the signature and
         // the body check — a symbolic check over every instantiation. The
@@ -2243,6 +2280,10 @@ pub const TypeChecker = struct {
         const l = self.tree.node(idx).lambda_expr;
         const loc = self.tree.loc(idx);
         const params = self.tree.extraSlice(l.params);
+        if (params.len > 255) {
+            self.errFmt(loc, "too many parameters (max 255)", .{});
+            return self.newType(.void);
+        }
 
         var param_types = self.a.alloc(*Type, params.len) catch @panic("OOM");
         for (params, 0..) |p, i| {
@@ -2846,6 +2887,34 @@ pub const TypeChecker = struct {
         }
     }
 
+    fn ownRootIdent(self: *TypeChecker, idx: u32) ?u32 {
+        var cur = idx;
+        while (true) {
+            const n = self.tree.node(cur);
+            switch (n) {
+                .field_access => |fa| cur = fa.object,
+                .index_expr => |ix| cur = ix.object,
+                .identifier => return cur,
+                else => return null,
+            }
+        }
+    }
+
+    fn ownLink(self: *TypeChecker, w: *OwnWalk, new_name: []const u8, root_name: []const u8) void {
+        _ = self;
+        const self_i = ownFindIdx(w, new_name) orelse return;
+        const other_i = ownFindIdx(w, root_name) orelse return;
+        if (w.entries[self_i].moved or w.entries[other_i].moved) return;
+        w.entries[self_i].state = .aliased;
+        w.entries[self_i].alias = root_name;
+        w.entries[self_i].alias_is_closure = false;
+        if (w.entries[other_i].state == .unique) {
+            w.entries[other_i].state = .aliased;
+            w.entries[other_i].alias = new_name;
+            w.entries[other_i].alias_is_closure = false;
+        }
+    }
+
     fn ownTransfer(self: *TypeChecker, w: *OwnWalk, call_idx: u32, stmt_ok: bool) void {
         const call_loc = self.tree.loc(call_idx);
         if (!stmt_ok) {
@@ -2867,6 +2936,14 @@ pub const TypeChecker = struct {
             self.errFmt(self.tree.loc(arg_idx), "use of transferred variable '{s}'", .{name});
             return;
         }
+        if (e.is_param) {
+            self.errFmt(call_loc, "cannot transfer '{s}': value is a parameter", .{name});
+            return;
+        }
+        if (e.is_const) {
+            self.errFmt(call_loc, "cannot transfer '{s}': value is a constant", .{name});
+            return;
+        }
         if (e.state == .aliased) {
             if (e.alias_is_closure)
                 self.errFmt(call_loc, "cannot transfer '{s}': value is aliased by closure '{s}'", .{ name, e.alias })
@@ -2881,21 +2958,28 @@ pub const TypeChecker = struct {
         e.moved = true;
     }
 
-    fn ownWalkPattern(self: *TypeChecker, w: *OwnWalk, pat: u32) void {
+    fn ownWalkPattern(self: *TypeChecker, w: *OwnWalk, pat: u32, root_name: ?[]const u8) void {
         const n = self.tree.node(pat);
+        const loc = self.tree.loc(pat);
         switch (n) {
-            .pattern_bind => |name| ownDeclare(w, name),
+            .pattern_bind => |name| {
+                ownDeclare(self, w, name, loc);
+                if (root_name) |rn| self.ownLink(w, name, rn);
+            },
             .pattern_variant_bind => |vb| {
                 for (self.tree.extraSlice(vb.bindings)) |b| {
                     const bn = self.tree.node(b);
-                    if (isTag(bn, .pattern_bind)) ownDeclare(w, bn.pattern_bind);
+                    if (isTag(bn, .pattern_bind)) {
+                        ownDeclare(self, w, bn.pattern_bind, loc);
+                        if (root_name) |rn| self.ownLink(w, bn.pattern_bind, rn);
+                    }
                 }
             },
             .pattern_builtin_variant => |bv| {
-                if (bv.payload) |payload| self.ownWalkPattern(w, payload);
+                if (bv.payload) |payload| self.ownWalkPattern(w, payload, root_name);
             },
             .pattern_or => |alts| {
-                for (self.tree.extraSlice(alts)) |a| self.ownWalkPattern(w, a);
+                for (self.tree.extraSlice(alts)) |a| self.ownWalkPattern(w, a, root_name);
             },
             else => {},
         }
@@ -2903,8 +2987,8 @@ pub const TypeChecker = struct {
 
     /// `let`/`const` shared body: declare, then handle Ident-alias /
     /// lambda-capture / general-init (mirror of the seed's NODE_VAR_DECL).
-    fn ownVarLike(self: *TypeChecker, w: *OwnWalk, name: []const u8, init_idx_arg: ?u32) void {
-        ownDeclare(w, name);
+    fn ownVarLike(self: *TypeChecker, w: *OwnWalk, name: []const u8, init_idx_arg: ?u32, loc: lexer.Loc, is_const: bool) void {
+        ownDeclareEx(self, w, name, loc, false, is_const);
         const init_idx = init_idx_arg orelse return;
         const in = self.tree.node(init_idx);
         if (isTag(in, .identifier)) {
@@ -2925,6 +3009,12 @@ pub const TypeChecker = struct {
                     w.entries[other_e.?].alias = name;
                     w.entries[other_e.?].alias_is_closure = false;
                 }
+            }
+        } else if (isTag(in, .field_access) or isTag(in, .index_expr)) {
+            self.ownVisit(w, init_idx, false);
+            if (self.ownRootIdent(init_idx)) |rid| {
+                const rn = self.tree.node(rid).identifier;
+                self.ownLink(w, name, rn);
             }
         } else if (isTag(in, .lambda_expr)) {
             const saved_name = w.closure_name;
@@ -2949,15 +3039,17 @@ pub const TypeChecker = struct {
         const saved_lambda_depth = w.lambda_depth;
         const saved_closure = w.closure_name;
         const saved_has = w.has_closure_name;
+        const saved_recheck = w.loop_recheck;
 
         w.n_entries = 0;
         w.n_marks = 0;
         w.in_lambda = false;
         w.has_closure_name = false;
+        w.loop_recheck = false;
 
         for (self.tree.extraSlice(f.params)) |p| {
             const pn = self.tree.node(p);
-            if (isTag(pn, .param)) ownDeclare(w, pn.param.name);
+            if (isTag(pn, .param)) ownDeclareEx(self, w, pn.param.name, self.tree.loc(fn_idx), true, false);
         }
         self.ownVisit(w, f.body, true);
 
@@ -2968,6 +3060,7 @@ pub const TypeChecker = struct {
         w.lambda_depth = saved_lambda_depth;
         w.closure_name = saved_closure;
         w.has_closure_name = saved_has;
+        w.loop_recheck = saved_recheck;
     }
 
     fn ownWalkLambda(self: *TypeChecker, w: *OwnWalk, idx: u32) void {
@@ -2975,16 +3068,19 @@ pub const TypeChecker = struct {
         const depth = w.n_marks;
         const saved_in_lambda = w.in_lambda;
         const saved_lambda_depth = w.lambda_depth;
+        const saved_recheck = w.loop_recheck;
         w.in_lambda = true;
         w.lambda_depth = depth;
+        w.loop_recheck = false;
         for (self.tree.extraSlice(l.params)) |p| {
             const pn = self.tree.node(p);
-            if (isTag(pn, .param)) ownDeclare(w, pn.param.name);
+            if (isTag(pn, .param)) ownDeclareEx(self, w, pn.param.name, self.tree.loc(idx), true, false);
         }
         self.ownVisit(w, l.body, true);
         ownPopTo(w, depth);
         w.in_lambda = saved_in_lambda;
         w.lambda_depth = saved_lambda_depth;
+        w.loop_recheck = saved_recheck;
     }
 
     fn ownVisitStmts(self: *TypeChecker, w: *OwnWalk, body: u32) void {
@@ -3043,8 +3139,8 @@ pub const TypeChecker = struct {
             .none_expr, .nil_literal, .int_literal, .float_literal,
             .string_literal, .bool_literal, .break_stmt, .continue_stmt,
             => {},
-            .var_decl => |v| self.ownVarLike(w, v.name, v.value),
-            .const_decl => |v| self.ownVarLike(w, v.name, v.value),
+            .var_decl => |v| self.ownVarLike(w, v.name, v.value, self.tree.loc(idx), false),
+            .const_decl => |v| self.ownVarLike(w, v.name, v.value, self.tree.loc(idx), true),
             .assignment => |asn| {
                 self.ownVisit(w, asn.value, false);
                 const t = self.tree.node(asn.target);
@@ -3130,24 +3226,53 @@ pub const TypeChecker = struct {
             .while_expr => |wh| {
                 self.ownVisit(w, wh.cond, false);
                 const pre = ownSave(self.a, w);
+                const err_before = self.error_count;
                 self.ownVisitStmts(w, wh.body);
                 const body_s = ownSave(self.a, w);
                 ownRestore(w, pre);
-                ownJoin(w, pre, body_s); // conservative: entry ⊔ body, once
+                ownJoin(w, pre, body_s);
+                if (!w.loop_recheck and self.error_count == err_before) {
+                    // M4: second pass from the joined state models the back-edge.
+                    // Nested loops walk once here to keep deep nesting linear.
+                    const joined = ownSave(self.a, w);
+                    const saved_recheck = w.loop_recheck;
+                    w.loop_recheck = true;
+                    self.ownVisit(w, wh.cond, false);
+                    self.ownVisitStmts(w, wh.body);
+                    w.loop_recheck = saved_recheck;
+                    ownRestore(w, joined);
+                }
             },
             .for_expr => |fe| {
                 self.ownVisit(w, fe.iter, false);
                 const depth = w.n_marks;
-                ownDeclare(w, fe.var_name);
+                ownDeclare(self, w, fe.var_name, self.tree.loc(idx));
+                if (self.ownRootIdent(fe.iter)) |rid| {
+                    const rn = self.tree.node(rid).identifier;
+                    self.ownLink(w, fe.var_name, rn);
+                }
                 const pre = ownSave(self.a, w);
+                const err_before = self.error_count;
                 self.ownVisitStmts(w, fe.body);
                 const body_s = ownSave(self.a, w);
                 ownRestore(w, pre);
                 ownJoin(w, pre, body_s);
+                if (!w.loop_recheck and self.error_count == err_before) {
+                    const joined = ownSave(self.a, w);
+                    const saved_recheck = w.loop_recheck;
+                    w.loop_recheck = true;
+                    self.ownVisitStmts(w, fe.body);
+                    w.loop_recheck = saved_recheck;
+                    ownRestore(w, joined);
+                }
                 ownPopTo(w, depth);
             },
             .match_expr => |m| {
                 self.ownVisit(w, m.target, false);
+                const root_name: ?[]const u8 = if (self.ownRootIdent(m.target)) |rid|
+                    self.tree.node(rid).identifier
+                else
+                    null;
                 const pre = ownSave(self.a, w);
                 var acc = pre;
                 var first = true;
@@ -3155,7 +3280,7 @@ pub const TypeChecker = struct {
                     const arm = self.tree.node(arm_idx).match_arm;
                     ownRestore(w, pre);
                     const depth = w.n_marks;
-                    self.ownWalkPattern(w, arm.pattern);
+                    self.ownWalkPattern(w, arm.pattern, root_name);
                     if (arm.guard) |g| self.ownVisit(w, g, false);
                     self.ownVisitStmts(w, arm.body);
                     const arm_s = ownSave(self.a, w);

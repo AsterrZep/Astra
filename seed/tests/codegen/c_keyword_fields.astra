@@ -1,0 +1,17 @@
+// M14: C keywords and reserved member names as struct fields / enum payloads
+// must still produce valid C.
+// EXPECT: 6
+// EXPECT: 5
+struct S {
+    union: i32
+    int: i32
+    static: i32
+    _tag: i32
+}
+enum E { int(i32) }
+fn main() {
+    let s = S { union: 1, int: 2, static: 2, _tag: 1 };
+    print(s.union + s.int + s.static + s._tag);
+    let e = E.int(5);
+    match e { E.int(x) => print(x) }
+}

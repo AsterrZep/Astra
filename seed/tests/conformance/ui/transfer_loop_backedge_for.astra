@@ -1,0 +1,9 @@
+// M4 (DEC-045): same back-edge check for a for loop.
+// EXPECT-ERROR: use of transferred variable 'a'
+fn main() {
+    let mut a = [1, 2];
+    for i in [1, 2] {
+        print(a[0]);
+        transfer(a);
+    }
+}

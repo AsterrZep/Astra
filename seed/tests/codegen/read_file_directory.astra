@@ -1,0 +1,6 @@
+// B7.2 (DEC-048): opening a directory succeeds, but reading fails with a
+// distinct "cannot read file" diagnostic on VM and C.
+// EXPECT-RUNTIME-ERROR: cannot read file '.'
+fn main() {
+    print(read_file("."));
+}
