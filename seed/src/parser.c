@@ -1189,7 +1189,11 @@ static Node *parse_struct_decl(Parser *p, bool is_pub) {
         /* An iteration that consumes nothing would report the same error
          * forever; the guard at the bottom of the loop bails instead. */
         uint32_t iter_start = p->current.loc.offset;
-        if (!expect(p, TOKEN_IDENT, "field name")) break;
+        if (!expect(p, TOKEN_IDENT, "field name")) {
+            srcloc_print(p->current.loc);
+            fprintf(stderr, ": error: aborting struct body after parse error\n");
+            break;
+        }
         /* field name */
         if (n->as.struct_decl.field_names.len >= n->as.struct_decl.field_names.cap) {
             size_t new_cap = n->as.struct_decl.field_names.cap == 0 ? 8 : n->as.struct_decl.field_names.cap * 2;
