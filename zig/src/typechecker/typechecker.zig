@@ -1877,16 +1877,34 @@ pub const TypeChecker = struct {
                         target.inner.?
                     else
                         target;
-                    self.checkPattern(p, pt, has_wildcard, covered);
+                    // A wildcard inside a payload (`err(_)`) does not make the
+                    // whole match exhaustive; only a top-level `_` does.
+                    var payload_wildcard = false;
+                    self.checkPattern(p, pt, &payload_wildcard, covered);
                 }
             },
             else => self.errFmt(self.tree.loc(pat_idx), "unsupported pattern in match arm", .{}),
         }
     }
 
+    fn matchIsCoalesce(self: *TypeChecker, m: ast.MatchExpr) bool {
+        const arms = self.tree.extraSlice(m.arms);
+        if (arms.len != 4) return false;
+        const p0 = self.tree.node(self.tree.node(arms[0]).match_arm.pattern);
+        if (!isTag(p0, .pattern_builtin_variant) or p0.pattern_builtin_variant.kind != .some) return false;
+        const pay_idx = p0.pattern_builtin_variant.payload orelse return false;
+        const pay = self.tree.node(pay_idx);
+        if (!isTag(pay, .pattern_bind)) return false;
+        return std.mem.eql(u8, pay.pattern_bind, "__coalesce_payload");
+    }
+
     fn checkMatch(self: *TypeChecker, m: ast.MatchExpr, loc: lexer.Loc) *Type {
+        const coalesce = self.matchIsCoalesce(m);
         const target = self.checkNode(m.target);
         if (isErrorType(target)) return target;
+        if (coalesce and target.kind != .optional) {
+            return self.errorType(loc, "?? operator requires Result or Option, got {s}", .{target.kind.name()});
+        }
 
         // Option/Result static type is .optional: slot 0 = payload tag
         // (some/ok/err), slot 1 = none. Without this the check never ran

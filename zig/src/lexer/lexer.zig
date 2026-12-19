@@ -107,6 +107,7 @@ pub const Tag = enum(u8) {
     lbrace, // {
     rbrace, // }
     question, // ?
+    coalesce, // ??
     at, // @ (module root prefix: "@/")
 
     // Special
@@ -227,6 +228,7 @@ pub const Tag = enum(u8) {
             .lbrace => "{",
             .rbrace => "}",
             .question => "?",
+            .coalesce => "??",
             .at => "@",
         };
     }
@@ -590,7 +592,10 @@ pub const Tokenizer = struct {
             ']' => .rbracket,
             '{' => .lbrace,
             '}' => .rbrace,
-            '?' => .question,
+            '?' => if (two == '?') blk: {
+                _ = self.advance();
+                break :blk .coalesce;
+            } else .question,
             '@' => .at,
             else => return makeErr(self, line, col, start_off, "unexpected character"),
         };

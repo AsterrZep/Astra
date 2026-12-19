@@ -2573,7 +2573,10 @@ static void check_pattern(TypeChecker *tc, Node *pat, Type *target,
             Type *pt = target;
             if (target->kind == TYPE_OPTIONAL && target->as.optional.inner)
                 pt = target->as.optional.inner;
-            check_pattern(tc, payload, pt, has_wildcard, covered, covered_n);
+            /* A wildcard inside a payload (`err(_)`) does not make the whole
+             * match exhaustive; only a top-level `_` does. */
+            bool payload_wildcard = false;
+            check_pattern(tc, payload, pt, &payload_wildcard, covered, covered_n);
         }
         return;
     }
@@ -2584,9 +2587,30 @@ static void check_pattern(TypeChecker *tc, Node *pat, Type *target,
     }
 }
 
+/* The parser lowers `a ?? b` to a four-arm match over the synthetic binding
+ * `__coalesce_payload`; recognize it here so `??` gets its own diagnostic. */
+static bool match_is_coalesce(Node *node) {
+    if (node->as.match_expr.arms.len != 4) return false;
+    Node *p0 = node->as.match_expr.arms.data[0].pattern;
+    if (p0->kind != NODE_PATTERN_BUILTIN_VARIANT ||
+        p0->as.pattern_builtin_variant.kind != BUILTIN_VARIANT_SOME) return false;
+    Node *pay = p0->as.pattern_builtin_variant.payload;
+    const char *name = "__coalesce_payload";
+    size_t n = strlen(name);
+    return pay && pay->kind == NODE_PATTERN_BIND &&
+           pay->as.pattern_bind.name.len == n &&
+           memcmp(pay->as.pattern_bind.name.str, name, n) == 0;
+}
+
 static Type *typecheck_match(TypeChecker *tc, Node *node) {
+    bool coalesce = match_is_coalesce(node);
     Type *target = typecheck_node(tc, node->as.match_expr.target);
     if (type_is_error(target)) return target;
+    if (coalesce && target->kind != TYPE_OPTIONAL) {
+        return tc_error_type(tc, node->loc,
+                             "?? operator requires Result or Option, got %s",
+                             type_kind_name(target->kind));
+    }
 
     size_t covered_n = (target->kind == TYPE_ENUM)
         ? target->as.enumeration.variant_count

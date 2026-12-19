@@ -224,6 +224,7 @@ static void istring_list_push(Parser *p, InternedString **data, size_t *len,
 typedef enum {
     PREC_NONE,
     PREC_ASSIGN,   /* = */
+    PREC_COALESCE, /* ?? (right associative) */
     PREC_RANGE,    /* .. ..= */
     PREC_OR,       /* || */
     PREC_AND,      /* && */
@@ -332,6 +333,8 @@ static Precedence token_to_prec(TokenKind kind) {
     switch (kind) {
         case TOKEN_EQ:
             return PREC_ASSIGN;
+        case TOKEN_COALESCE:
+            return PREC_COALESCE;
         case TOKEN_OR_OR:
             return PREC_OR;
         case TOKEN_AND_AND:
@@ -362,9 +365,69 @@ static Precedence token_to_prec(TokenKind kind) {
     }
 }
 
+static Node *coalesce_builtin_pattern(Parser *p, BuiltinVariantKind kind,
+                                      Node *payload, SrcLoc loc) {
+    Node *n = node_new(p->arena, NODE_PATTERN_BUILTIN_VARIANT, loc);
+    n->as.pattern_builtin_variant.kind = kind;
+    n->as.pattern_builtin_variant.payload = payload;
+    return n;
+}
+
+static Node *coalesce_bind_pattern(Parser *p, SrcLoc loc, const char *name) {
+    Node *n = node_new(p->arena, NODE_PATTERN_BIND, loc);
+    n->as.pattern_bind.name = string_intern_cstr(p->strings, name);
+    return n;
+}
+
+static Node *coalesce_ident(Parser *p, SrcLoc loc, const char *name) {
+    Node *n = node_new(p->arena, NODE_IDENT, loc);
+    n->as.ident.name = string_intern_cstr(p->strings, name);
+    return n;
+}
+
+/* `lhs ?? rhs`: match lhs { some(v) => v, ok(v) => v, none => rhs, err(_) => rhs }.
+ * Only one arm runs, so rhs is evaluated lazily once. */
+static Node *build_coalesce(Parser *p, Node *left, Node *right, SrcLoc loc) {
+    const char *bind = "__coalesce_payload";
+    Node *m = node_new(p->arena, NODE_MATCH, loc);
+    m->as.match_expr.target = left;
+    m->as.match_expr.arms.data = arena_new_array(p->arena, MatchArm, 4);
+    m->as.match_expr.arms.len = 4;
+    m->as.match_expr.arms.cap = 4;
+
+    m->as.match_expr.arms.data[0].pattern =
+        coalesce_builtin_pattern(p, BUILTIN_VARIANT_SOME,
+                                 coalesce_bind_pattern(p, loc, bind), loc);
+    m->as.match_expr.arms.data[0].guard = NULL;
+    m->as.match_expr.arms.data[0].body = coalesce_ident(p, loc, bind);
+
+    m->as.match_expr.arms.data[1].pattern =
+        coalesce_builtin_pattern(p, BUILTIN_VARIANT_OK,
+                                 coalesce_bind_pattern(p, loc, bind), loc);
+    m->as.match_expr.arms.data[1].guard = NULL;
+    m->as.match_expr.arms.data[1].body = coalesce_ident(p, loc, bind);
+
+    m->as.match_expr.arms.data[2].pattern =
+        coalesce_builtin_pattern(p, BUILTIN_VARIANT_NONE, NULL, loc);
+    m->as.match_expr.arms.data[2].guard = NULL;
+    m->as.match_expr.arms.data[2].body = right;
+
+    m->as.match_expr.arms.data[3].pattern =
+        coalesce_builtin_pattern(p, BUILTIN_VARIANT_ERR,
+                                 node_new(p->arena, NODE_PATTERN_WILDCARD, loc), loc);
+    m->as.match_expr.arms.data[3].guard = NULL;
+    m->as.match_expr.arms.data[3].body = right;
+    return m;
+}
+
 static Node *parse_binary(Parser *p, Node *left, Precedence prec) {
     TokenKind op_kind = p->previous.kind;
     SrcLoc loc = p->previous.loc;
+    if (op_kind == TOKEN_COALESCE) {
+        /* Right-associative, like C# `??`: parse the rhs at this precedence. */
+        Node *right = parse_expression_with_prec(p, prec);
+        return build_coalesce(p, left, right, loc);
+    }
     Precedence next = (Precedence)((int)prec + 1);
     Node *right = parse_expression_with_prec(p, next);
     Node *n = node_new(p->arena, NODE_BINARY_OP, loc);

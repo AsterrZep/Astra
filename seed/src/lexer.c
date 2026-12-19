@@ -560,6 +560,10 @@ static Token next_token(Lexer *l) {
     case '}':
         return make_token(l, TOKEN_RBRACE, start_line, start_col, start_off, "}", 1);
     case '?':
+        if (peek_char(l) == '?') {
+            advance(l); /* consume the second '?' */
+            return make_token(l, TOKEN_COALESCE, start_line, start_col, start_off, "??", 2);
+        }
         return make_token(l, TOKEN_QUESTION, start_line, start_col, start_off, "?", 1);
     case '@':
         return make_token(l, TOKEN_AT, start_line, start_col, start_off, "@", 1);

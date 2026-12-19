@@ -16,24 +16,26 @@
 /* Binding-power scale, mirroring the Precedence enum in parser.c.
  * Higher binds tighter. */
 #define BP_ASSIGN  1
-#define BP_RANGE   2
-#define BP_OR      3
-#define BP_AND     4
-#define BP_BIT_OR  5
-#define BP_BIT_XOR 6
-#define BP_BIT_AND 7
-#define BP_EQ      8
-#define BP_COMP    9
-#define BP_SHIFT  10
-#define BP_ADD    11
-#define BP_MUL    12
-#define BP_UNARY  13
-#define BP_POSTFIX 14
+#define BP_COALESCE 2
+#define BP_RANGE   3
+#define BP_OR      4
+#define BP_AND     5
+#define BP_BIT_OR  6
+#define BP_BIT_XOR 7
+#define BP_BIT_AND 8
+#define BP_EQ      9
+#define BP_COMP    10
+#define BP_SHIFT  11
+#define BP_ADD    12
+#define BP_MUL    13
+#define BP_UNARY  14
+#define BP_POSTFIX 15
 
 #define NO_DOC 0
 
 static const OperatorSpec astra_operators[] = {
     /* --- logic ------------------------------------------------- */
+    { "??", TOKEN_COALESCE,  OPERATOR_BINARY, OPERATOR_RIGHT, BP_COALESCE, NO_DOC, OPERATOR_NO_BIN_OP, OPERATOR_NO_UN_OP, "DEC-055: Option/Result coalescing, parsed as a match over some/ok/none/err" },
     { "||", TOKEN_OR_OR,     OPERATOR_BINARY, OPERATOR_LEFT, BP_OR,      1, OP_OR,      OPERATOR_NO_UN_OP, NULL },
     { "&&", TOKEN_AND_AND,   OPERATOR_BINARY, OPERATOR_LEFT, BP_AND,     2, OP_AND,     OPERATOR_NO_UN_OP, NULL },
     /* --- bitwise ----------------------------------------------- */
