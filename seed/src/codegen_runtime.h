@@ -1285,6 +1285,7 @@ static inline AstraValue astra_string_get(AstraString *s, int64_t idx) {
  * frame_base + sp to run off the end. */
 #define ASTRA_PUSH(frame, sp, val) do {                                          \
         if ((size_t)((frame) - astra_frame) + (size_t)(sp) >= ASTRA_FRAME_SIZE) { \
+            astra_line = 0; /* VM reports stack overflow on line 0 */             \
             astra_runtime_error("stack overflow");                               \
         }                                                                        \
         (frame)[(sp)] = (val);                                                   \
