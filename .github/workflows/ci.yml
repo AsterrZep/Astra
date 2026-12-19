@@ -381,6 +381,29 @@ jobs:
       - name: wasm parity (optimized, -O2)
         run: ASTRA_LLVM_OPT=2 ./zig/tests/llvm_wasm.sh
 
+  # Backend Wasm freestanding (DEC-044): segunda ruta wasm, independiente de
+  # LLVM — el emisor escribe el módulo WASI preview1 directamente, así que no
+  # hace falta clang, wasm-ld ni sysroot; solo zig -Dwasm y Node >= 22. Un
+  # caso rechazado (exit 5) que no esté en exclude.txt falla el gate.
+  wasm-backend:
+    name: wasm-backend (--emit-wasm) — paridad bajo Node WASI
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build zig with the Wasm backend
+        run: zig build -Dwasm
+        working-directory: zig
+      - name: wasm-backend parity (VM <-> --emit-wasm -> Node WASI)
+        run: ./zig/tests/wasm_backend_parity.sh
+
   # Canario no bloqueante (LLVM_BACKEND_PLAN.md §2/§7): la misma ruta con el
   # LLVM stable más reciente de apt.llvm.org (llvm.sh sin argumentos usa su
   # CURRENT_LLVM_STABLE). Adelanta el churn de la C API hacia el rango

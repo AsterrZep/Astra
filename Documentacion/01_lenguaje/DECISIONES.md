@@ -51,6 +51,7 @@
 | DEC-041 | **Alcance de la Fase 3** (D2): los componentes self-hosted siguen **single-file** hasta el emitter inclusive (lexer ✅ → parser ✅ → typechecker ✅ → **emitter en Astra-0 es el siguiente y último** — «codegen va el último», `research/028` §5); el árbol multi-fichero `src/compiler/` y la doble compilación llegan **con la CLI** (Step 4 de DEC-032, D1/DEC-021); la Fase 3 se gatilla con: emitter gateado por paridad de bytecode contra el seed + `std/…` real + árbol — entonces astra-zig compila el compilador Astra y ese binario se compila a sí mismo (doble compilación, `COMPILER_STRATEGY` §6.3); la retención del seed tras la primera doble compilación es D13, no esta DEC | Aceptada (doc) | 2026-10-30 | `research/028` §5; DEC-032 (Step 4 con la CLI); `COMPILER_STRATEGY` §6 |
 | DEC-042 | **Límites del VM: `VM_STACK_SIZE` 1024 → 8192 y `VM_CALL_DEPTH` 256 → 1024** (espejos C `ASTRA_FRAME_SIZE`/`ASTRA_CALL_DEPTH` y zig VM alineados): el parser self-hosteado tiene que poder recorrer los 256 niveles de `PARSER_MAX_DEPTH` — medido (issue #91): ~20 slots por enlace `else if` (≈5120) y ~2.5 frames por nivel de paréntesis (≈640); los techos nuevos los cubren con margen. Los fixtures que pineaban el techo viejo se **crecen** en el mismo PR (array 1100 → 8300 elementos; `countdown(2000)` ya dispara > 1024). Con esto `ui/deep_elseif` (260:15) y `ui/nesting_too_deep` (5:273) entran al corpus con paridad de primer error **byte-idéntica en las 4 rutas** | Aceptada (test-pinned) | 2026-10-30 | `expressions/{stack_overflow_limit,recursion_depth_limit,deep_recursion}.astra`, `codegen/{stack_overflow_limit,frame_overflow}.astra` (crecidos), corpus 258 → 260 (`typechecker_gate.sh` ×4 rutas), issue #91 |
 | DEC-043 | **Retención del backend C** (D13, App. B #5): `--emit-c` se conserva **indefinidamente como ruta de verificación de bootstrap** — no como destino distribuible: es la SEGUNDA implementación independiente del bytecode (emitter → C → gcc), así que cada gate diferencia C contra el VM y viceversa (`sweep_emit_c` en `make test`, la ruta C del `typechecker_gate` 260/260, `llvm_parity` VM↔C↔zig↔LLVM); la Fase 3 lo necesita además (DEC-041: el seed compila el árbol y el C prueba el bytecode sin depender de los VMs). Si una doble compilación futura lo reemplaza, una nueva DEC superscribirá este registro — es revisable, como toda Aceptada | Aceptada (doc) | 2026-10-30 | App. B #5 resuelta citando esta DEC; gates `sweep_emit_c` (164), `typechecker_gate` C 260/260, `llvm_parity` 225/225 |
+| DEC-044 | **Backend Wasm freestanding** (opt-in, `-Dwasm`): `astra-zig --emit-wasm` escribe un módulo WASI preview1 directamente desde el AST, sin LLVM ni wasi-libc — segunda ruta wasm independiente de `llvm_wasm.sh` (que no cambia). Host ABI: solo `wasi_snapshot_preview1.fd_write` y `proc_exit`. Todo constructo fuera del subconjunto sale con **exit 5** en compile-time; nunca se emite código que diverja de la VM | Aceptada (test-pinned) | 2026-12-17 | `wasm_backend_parity.sh` 59 ok / 0 fail / 172 excl (231); job CI `wasm-backend` |
 | DEC-045 | **S1/S2 de `transfer` v1: cierre de huecos (M3–M5)** — los derivados `let y = arr[0]` / `b.xs` enlazan aliases con su binding raíz (ambas direcciones); los bindings de `match` y `for` son aliases de su contenedor; los bucles revalidan una segunda pasada desde el estado unido (`pre ⊔ cuerpo`) para modelar el back-edge; `transfer` de parámetro/`self` se **rechaza en compile-time** (política v1: los parámetros son prestados, no hay RT1 interprocedural); `transfer(const)` se rechaza en compile-time. Mensajes: `cannot transfer 'x': value is a parameter`, `… a constant`, `… value is aliased by 'y'` / `'arr'`; `use of transferred variable 'x'` en el back-edge | Aceptada (test-pinned) | 2026-12-18 | `seed/tests/conformance/ui/transfer_{derived_array,derived_field,pattern_binding,for_binding,loop_backedge_while,loop_backedge_for,param,const}.astra` (primera línea idéntica seed↔zig); `conformance/transfer/*` siguen verdes |
 | DEC-046 | **Endurecimiento medio del seed/zig (M1, M2, M6–M11, M14, M15)**: `read_line()` devuelve una copia independiente por llamada (M1); `GET_GLOBAL` en C comprueba un flag `<global>_set` y da `runtime error: undefined global variable '<name>'` como el VM (M2); el pase de ownership emite `too many bindings for ownership analysis` al superar 512 marcas/entradas en ambos frontends en vez de desactivarse en silencio (M6); el interning usa hash sembrado por proceso (M7); `Emitter` indexa constantes string en hash abierto (M8); la CLI rechaza ficheros no regulares/directorios con `'<file>' is not a regular file` (M9); `cg_writef` es dinámico (sin `tmp[2048]`) (M11); nombres de campo/variante se generan con prefijos `_f_`/`_v_` en C (M14); más de 255 parámetros da `too many parameters (max 255)` en ambos typecheckers en vez de truncar a `uint8` (M15); `--emit-c` usa `O_NOFOLLOW` y comprueba `fwrite`/`fclose` (M10, ya en #106) | Aceptada (test-pinned) | 2026-12-18 | `seed/tests/codegen/{c_keyword_fields,global_before_define,long_identifier}.astra`, `seed/tests/conformance/ui/{ownership_bindings_limit,too_many_params}.astra`, `seed/tests/run_tests.sh` (chequeos `read_line` de dos líneas y entrada directorio); primera línea seed↔zig idéntica en M6/M15 |
 | DEC-047 | **Higiene y resiliencia del frontend/backend C (B1–B7 parcial)** — la anotación de línea C cubre todos los opcodes (B1); valores función imprimen `<fn>` en C como en VM (B2); un error de parseo resetea `gt_depth` y los loops de params/campos no siembran bindings tras un `expect` fallido (B3); el techo de 32 bindings genéricos emite `too many generic bindings (max 32)` en ambos typecheckers (B4); entrada máxima configurable con `ASTRA_MAX_INPUT_BYTES` (64 MiB por defecto) y diagnóstico `error: input file '<f>' exceeds maximum size of <N> bytes` (B5); DEC-026 corrige la cita de `let y = transfer(a)` y añade su test (B6); aridad singular `expected 1 argument` (B7.1). Quedan fuera de esta tanda B7.2 (telemetría de error de lectura vs apertura, DEC-014), B7.3 (wording interno emiter) y B7.4 (ancho de `%s` en `srcloc_print`) | Aceptada (test-pinned) | 2026-12-18 | `seed/tests/codegen/fn_value_print.astra`, `ui/transfer_let_init.astra`, `ui/too_many_generic_bindings.astra`, `ui/truncated_generic_fn.astra`, `run_tests.sh` (límite de entrada), `ui/transfer_arity.astra` y `ui/method_arg_count.astra` actualizados; primera línea seed↔zig idéntica en B4 |
@@ -1753,6 +1754,45 @@
   `llvm_parity` (225/225 ×2).
 - **Spec**: pendiente de escribir en `COMPILER_STRATEGY` §4 (backends).
 
+### DEC-044 — Backend Wasm freestanding: opt-in, WASI preview1, sin divergencia
+- **Estado**: Aceptada (test-pinned) — issue #103, PR #105.
+- **Fecha**: 2026-12-17.
+- **Decisión**: `zig/src/emitter/wasm_emit.zig` baja el AST tipado
+  directamente a un módulo WebAssembly 1.0 (comando WASI preview1). Es
+  **opt-in**: sin `-Dwasm` el build no cambia (mismo patrón comptime que
+  `-Dllvm`). Con `-Dwasm`, `astra-zig --emit-wasm <file.astra>` escribe
+  `<file>.wasm`. La ruta LLVM wasm32-wasi (`llvm_wasm.sh`) sigue igual;
+  esta es una segunda ruta, independiente, no un reemplazo.
+- **Host ABI**: importa solo `wasi_snapshot_preview1.fd_write(fd, iovs,
+  iovs_len, nwritten) -> i32` y `wasi_snapshot_preview1.proc_exit(code)`;
+  exporta `memory` y `_start` (= `main`). Corre con el mismo runner que la
+  ruta LLVM (`demo/wasi_run.mjs`); no hay contrato de host nuevo.
+- **Subconjunto soportado**: enteros (i64, aritmética con wrap), `bool`,
+  `string` (literal, `+`, `==`), arrays y structs no genéricos (anidación
+  de un nivel en `print`/`==`), `let`/asignación, `if`/`while`/`for`
+  (rango y array), funciones de primer orden no genéricas, `print`.
+- **Errores de runtime**: mismos mensajes, línea y exit 1 que la VM —
+  división/módulo por cero, `INT64_MIN / -1`, shift fuera de 0..63, índice
+  fuera de rango (con índice y len), índice/campo/len sobre nil, y
+  `call depth exceeded` con el mismo `VM_CALL_DEPTH` (1024, DEC-042).
+- **Sin divergencia silenciosa**: todo constructo fuera del subconjunto
+  sale con **exit 5** (`<file>: error: <Error>: not supported by the Wasm
+  backend`) y no escribe el módulo.
+- **Gate**: `zig/tests/wasm_backend_parity.sh` compara VM y ruta Wasm byte
+  a byte (stdout, stderr, exit) sobre conformance + `tests/llvm` +
+  `codegen`. Un caso rechazado que no esté en
+  `zig/tests/wasm_backend/exclude.txt` (con su motivo) falla el gate. Job
+  CI `wasm-backend` (solo zig + Node 24; sin clang ni sysroot).
+- **Gaps conocidos**: enums, `match`, closures, genéricos, `Option`/
+  `Result`, floats, la mayoría de builtins (`len`, `str`, `read_line`,
+  `substr`, ...), módulos; todos rechazados con exit 5 y listados en
+  `exclude.txt`. La memoria crece con `memory.grow` sin liberar (bump
+  allocator): un programa que agote 4 GiB atrapa en vez de reportar.
+- **Alternativas consideradas**: imports propios (`kaos.*`) — descartado,
+  añade un contrato de host; reemplazar la ruta LLVM wasm — descartado,
+  pierde la paridad entre dos implementaciones.
+- **Evidencia**: `wasm_backend_parity.sh` 231 casos: 59 ok, 0 fail, 172
+  excluidos; `zig build test` sin cambios.
 ### DEC-045 — `transfer` v1: aliases derivados, back-edge de bucles, parámetros y const
 - **Estado**: Aceptada (test-pinned).
 - **Fecha**: 2026-12-18.

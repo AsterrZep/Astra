@@ -21,8 +21,10 @@ const dump_mod = @import("dump.zig");
 // comptime, así que sin el flag esta rama no se analiza y el `@cImport` de
 // llvm-c jamás se traduce — `astra-zig` sin LLVM sigue compilando igual.
 const llvm = if (build_options.llvm_enabled) @import("llvm.zig") else void;
+// Backend Wasm (opt-in, -Dwasm): mismo patrón comptime que -Dllvm.
+const wasm_emit = if (build_options.wasm_enabled) @import("emitter/wasm_emit.zig") else void;
 
-const Mode = enum { parse, tokens, ast_dump, bytecode, modules, emit_llvm, emit_llvm_stdout, emit_obj, jit };
+const Mode = enum { parse, tokens, ast_dump, bytecode, modules, emit_llvm, emit_llvm_stdout, emit_obj, jit, emit_wasm };
 
 /// Sanitizer pedido por CLI (M4.d). Vive aquí, sin el tipo del backend, para
 /// que `astra-zig` sin `-Dllvm` siga compilando: `llvm` es `void` en ese build.
@@ -32,7 +34,7 @@ const Sanitize = enum {
 };
 
 const usage =
-    \\usage: astra-zig [--single-file] [--dump-tokens | --dump-ast | --dump-modules | --dump-bytecode | --emit-llvm | --emit-llvm-stdout | --emit-obj | --jit | --debug] <file.astra>
+    \\usage: astra-zig [--single-file] [--dump-tokens | --dump-ast | --dump-modules | --dump-bytecode | --emit-llvm | --emit-llvm-stdout | --emit-obj | --jit | --emit-wasm | --debug] <file.astra>
     \\
     \\  (no flag)              compile and run, exit 1 on a compile or runtime error
     \\  --single-file          ignore `import`/`from`/`use` and compile only the entry
@@ -45,6 +47,8 @@ const usage =
     \\  --emit-llvm-stdout     print LLVM IR to stdout (requires -Dllvm)
     \\  --emit-obj             compile to a native object <file>.o via TargetMachine (requires -Dllvm)
     \\  --jit                  compile and run in-process via ORC/LLJIT (requires -Dllvm; host-only)
+    \\  --emit-wasm            write a WASI preview1 module to <file>.wasm (requires -Dwasm;
+    \\                         exit 5 if the program uses a construct outside the subset)
     \\  --opt-level=N          optimize the LLVM module before emitting (N = 0..3; 0 default)
     \\  --debug-info           emit DWARF line tables (lldb/gdb stop on Astra lines)
     \\  --sanitize=address     instrument the module with AddressSanitizer
@@ -88,6 +92,8 @@ pub fn main(init: std.process.Init) !void {
             mode = .emit_obj;
         } else if (std.mem.eql(u8, arg, "--jit")) {
             mode = .jit;
+        } else if (std.mem.eql(u8, arg, "--emit-wasm")) {
+            mode = .emit_wasm;
         } else if (std.mem.eql(u8, arg, "--single-file")) {
             single_file = true;
         } else if (std.mem.eql(u8, arg, "--debug-info")) {
@@ -299,6 +305,11 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
 
+    if (mode == .emit_wasm) {
+        emitWasm(a, io, file, &tree, root);
+        return;
+    }
+
     var em = emitter.Emitter.init(a, &tree, file);
     em.diag = &diag;
     // Phase 2.4 step 2b: hand the materialized generic instances to the
@@ -454,6 +465,31 @@ fn emitLlvm(
             "error: the LLVM backend output modes (--emit-llvm / --emit-llvm-stdout / --emit-obj / --jit) require the compiler to be built with `-Dllvm` (LLVM 19..23 via llvm-config)\n",
             .{},
         );
+        std.process.exit(2);
+    }
+}
+
+/// Backend Wasm (DEC-044): escribe `<file>.wasm` (módulo WASI preview1).
+/// Un constructo fuera del subconjunto sale con 5 y no escribe nada: nunca
+/// se emite código que diverja de la VM.
+fn emitWasm(a: std.mem.Allocator, io: std.Io, file: []const u8, tree: *ast.Tree, root: u32) void {
+    if (build_options.wasm_enabled) {
+        var em = wasm_emit.WasmEmitter.init(a, tree);
+        em.file = file;
+        const bytes = em.emitModule(root) catch |err| {
+            std.debug.print("{s}: error: {s}: not supported by the Wasm backend\n", .{ file, @errorName(err) });
+            std.process.exit(5);
+        };
+        const base = if (std.mem.endsWith(u8, file, ".astra")) file[0 .. file.len - ".astra".len] else file;
+        const out_path = std.fmt.allocPrint(a, "{s}.wasm", .{base}) catch @panic("OOM");
+        var out = std.Io.Dir.cwd().createFile(io, out_path, .{}) catch |err| {
+            std.debug.print("error: cannot write {s}: {s}\n", .{ out_path, @errorName(err) });
+            std.process.exit(1);
+        };
+        defer out.close(io);
+        out.writePositionalAll(io, bytes, 0) catch std.process.exit(1);
+    } else {
+        std.debug.print("error: --emit-wasm requires the compiler to be built with `-Dwasm`\n", .{});
         std.process.exit(2);
     }
 }

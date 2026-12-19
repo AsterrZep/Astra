@@ -115,6 +115,9 @@ pub fn build(b: *std.Build) void {
     // se analiza nunca.
     const llvm_opts = b.addOptions();
     llvm_opts.addOption(bool, "llvm_enabled", llvm_enabled);
+    // ── Backend Wasm (opt-in, DEC-044) ── sin -Dwasm el build no cambia.
+    const wasm_enabled = b.option(bool, "wasm", "Enable the freestanding Wasm backend (--emit-wasm, WASI preview1)") orelse false;
+    llvm_opts.addOption(bool, "wasm_enabled", wasm_enabled);
 
     // ── Astra compiler executable ──
     const exe = b.addExecutable(.{
