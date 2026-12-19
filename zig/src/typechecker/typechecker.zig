@@ -720,6 +720,10 @@ pub const TypeChecker = struct {
                 if (self.findTrait(bound) == null)
                     self.errFmt(self.tree.loc(bi), "unknown trait '{s}'", .{bound});
             }
+            if (self.generic_stack.items.len >= 32) {
+                self.errFmt(self.tree.loc(g), "too many generic bindings (max 32)", .{});
+                break;
+            }
             const pt = self.pool.paramType(tp.name, owner) catch @panic("OOM");
             self.generic_stack.append(self.a, .{ .name = tp.name, .type_ = pt }) catch @panic("OOM");
         }
@@ -1248,6 +1252,8 @@ pub const TypeChecker = struct {
     fn checkGenericCall(self: *TypeChecker, callee_idx: u32, args: ast.List, loc: lexer.Loc, fn_idx: u32, fn_type: *Type, fname: []const u8) *Type {
         const arg_slice = self.tree.extraSlice(args);
         if (arg_slice.len != fn_type.params.len) {
+            if (fn_type.params.len == 1)
+                return self.errorType(loc, "expected 1 argument, got {d}", .{arg_slice.len});
             return self.errorType(loc, "expected {d} arguments, got {d}", .{ fn_type.params.len, arg_slice.len });
         }
 
@@ -1360,7 +1366,7 @@ pub const TypeChecker = struct {
             std.mem.eql(u8, self.tree.node(callee_idx).identifier, "transfer"))
         {
             if (arg_slice.len != 1) {
-                return self.errorType(loc, "expected 1 arguments, got {d}", .{arg_slice.len});
+                return self.errorType(loc, "expected 1 argument, got {d}", .{arg_slice.len});
             }
             const arg_idx = arg_slice[0];
             if (!isTag(self.tree.node(arg_idx), .identifier)) {
@@ -1420,6 +1426,8 @@ pub const TypeChecker = struct {
                     self.tree.nodes.items[callee_idx].field_access.method = m.global;
                     const want = m.fn_type.params.len - 1;
                     if (arg_slice.len != want) {
+                        if (want == 1)
+                            return self.errorType(loc, "expected 1 argument, got {d}", .{arg_slice.len});
                         return self.errorType(loc, "expected {d} arguments, got {d}", .{ want, arg_slice.len });
                     }
                     for (arg_slice, 0..) |arg, i| {
@@ -1476,6 +1484,8 @@ pub const TypeChecker = struct {
             return self.errorType(self.tree.loc(callee_idx), "cannot call non-function type {s}", .{callee.kind.name()});
         }
         if (arg_slice.len != callee.params.len) {
+            if (callee.params.len == 1)
+                return self.errorType(loc, "expected 1 argument, got {d}", .{arg_slice.len});
             return self.errorType(loc, "expected {d} arguments, got {d}", .{ callee.params.len, arg_slice.len });
         }
         for (arg_slice, 0..) |arg, i| {

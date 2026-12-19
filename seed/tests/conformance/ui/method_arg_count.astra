@@ -1,6 +1,6 @@
 // The receiver is not a source-level argument: `p.add()` misses exactly the
 // one declared parameter after `self`.
-// EXPECT-ERROR: expected 1 arguments, got 0
+// EXPECT-ERROR: expected 1 argument, got 0
 struct Point {
     x: i32
 }

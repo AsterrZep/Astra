@@ -520,7 +520,7 @@ static void vm_runtime_error(VM *vm, uint32_t line, const char *fmt, ...) {
  * with the VM error set. */
 static bool builtin_len(VM *vm, Value *args, uint8_t argc, uint32_t line, Value *out) {
     if (argc != 1) {
-        vm_runtime_error(vm, line, "expected 1 arguments but got %u", (unsigned)argc);
+        vm_runtime_error(vm, line, "expected 1 argument but got %u", (unsigned)argc);
         return false;
     }
     Value obj = args[0];
@@ -546,7 +546,7 @@ static bool builtin_len(VM *vm, Value *args, uint8_t argc, uint32_t line, Value 
  * non-int value reports the same defensive text everywhere. */
 static bool builtin_to_string(VM *vm, Value *args, uint8_t argc, uint32_t line, Value *out) {
     if (argc != 1) {
-        vm_runtime_error(vm, line, "expected 1 arguments but got %u", (unsigned)argc);
+        vm_runtime_error(vm, line, "expected 1 argument but got %u", (unsigned)argc);
         return false;
     }
     Value v = args[0];
@@ -572,7 +572,7 @@ static bool builtin_to_string(VM *vm, Value *args, uint8_t argc, uint32_t line, 
  * (invariant 5). */
 static bool builtin_read_file(VM *vm, Value *args, uint8_t argc, uint32_t line, Value *out) {
     if (argc != 1) {
-        vm_runtime_error(vm, line, "expected 1 arguments but got %u", (unsigned)argc);
+        vm_runtime_error(vm, line, "expected 1 argument but got %u", (unsigned)argc);
         return false;
     }
     Value p = args[0];
@@ -629,7 +629,7 @@ static bool builtin_read_file(VM *vm, Value *args, uint8_t argc, uint32_t line, 
  * string has no first byte: it reports instead of reading past the buffer. */
 static bool builtin_ord(VM *vm, Value *args, uint8_t argc, uint32_t line, Value *out) {
     if (argc != 1) {
-        vm_runtime_error(vm, line, "expected 1 arguments but got %u", (unsigned)argc);
+        vm_runtime_error(vm, line, "expected 1 argument but got %u", (unsigned)argc);
         return false;
     }
     Value s = args[0];
@@ -842,7 +842,7 @@ static int value_copy(VM *vm, Value v, Value *out, int depth) {
  * typecheck rejects every scalar receiver and the bare form. */
 static bool builtin_copy(VM *vm, Value *args, uint8_t argc, uint32_t line, Value *out) {
     if (argc != 1) {
-        vm_runtime_error(vm, line, "expected 1 arguments but got %u", (unsigned)argc);
+        vm_runtime_error(vm, line, "expected 1 argument but got %u", (unsigned)argc);
         return false;
     }
     int rc = value_copy(vm, args[0], out, 0);
@@ -868,7 +868,7 @@ static bool builtin_copy(VM *vm, Value *args, uint8_t argc, uint32_t line, Value
  * `-9223372036854775808` fails just as the source literal does. */
 static bool builtin_str_to_int(VM *vm, Value *args, uint8_t argc, uint32_t line, Value *out) {
     if (argc != 1) {
-        vm_runtime_error(vm, line, "expected 1 arguments but got %u", (unsigned)argc);
+        vm_runtime_error(vm, line, "expected 1 argument but got %u", (unsigned)argc);
         return false;
     }
     Value s = args[0];
@@ -920,7 +920,7 @@ static bool builtin_str_to_int(VM *vm, Value *args, uint8_t argc, uint32_t line,
  * here (same no-silent-clipping contract as `substr` bounds, DEC-018). */
 static bool builtin_chr(VM *vm, Value *args, uint8_t argc, uint32_t line, Value *out) {
     if (argc != 1) {
-        vm_runtime_error(vm, line, "expected 1 arguments but got %u", (unsigned)argc);
+        vm_runtime_error(vm, line, "expected 1 argument but got %u", (unsigned)argc);
         return false;
     }
     Value i = args[0];
@@ -2034,8 +2034,11 @@ VMResult vm_run(VM *vm, const Instruction *code, size_t code_len,
             }
 
             if (argc != fn->param_count) {
-                vm_runtime_error(vm, line, "expected %u arguments but got %u",
-                    fn->param_count, argc);
+                if (fn->param_count == 1)
+                    vm_runtime_error(vm, line, "expected 1 argument but got %u", (unsigned)argc);
+                else
+                    vm_runtime_error(vm, line, "expected %u arguments but got %u",
+                        fn->param_count, argc);
                 return VM_RUNTIME_ERROR;
             }
 

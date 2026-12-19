@@ -53,6 +53,7 @@
 | DEC-043 | **Retención del backend C** (D13, App. B #5): `--emit-c` se conserva **indefinidamente como ruta de verificación de bootstrap** — no como destino distribuible: es la SEGUNDA implementación independiente del bytecode (emitter → C → gcc), así que cada gate diferencia C contra el VM y viceversa (`sweep_emit_c` en `make test`, la ruta C del `typechecker_gate` 260/260, `llvm_parity` VM↔C↔zig↔LLVM); la Fase 3 lo necesita además (DEC-041: el seed compila el árbol y el C prueba el bytecode sin depender de los VMs). Si una doble compilación futura lo reemplaza, una nueva DEC superscribirá este registro — es revisable, como toda Aceptada | Aceptada (doc) | 2026-10-30 | App. B #5 resuelta citando esta DEC; gates `sweep_emit_c` (164), `typechecker_gate` C 260/260, `llvm_parity` 225/225 |
 | DEC-045 | **S1/S2 de `transfer` v1: cierre de huecos (M3–M5)** — los derivados `let y = arr[0]` / `b.xs` enlazan aliases con su binding raíz (ambas direcciones); los bindings de `match` y `for` son aliases de su contenedor; los bucles revalidan una segunda pasada desde el estado unido (`pre ⊔ cuerpo`) para modelar el back-edge; `transfer` de parámetro/`self` se **rechaza en compile-time** (política v1: los parámetros son prestados, no hay RT1 interprocedural); `transfer(const)` se rechaza en compile-time. Mensajes: `cannot transfer 'x': value is a parameter`, `… a constant`, `… value is aliased by 'y'` / `'arr'`; `use of transferred variable 'x'` en el back-edge | Aceptada (test-pinned) | 2026-12-18 | `seed/tests/conformance/ui/transfer_{derived_array,derived_field,pattern_binding,for_binding,loop_backedge_while,loop_backedge_for,param,const}.astra` (primera línea idéntica seed↔zig); `conformance/transfer/*` siguen verdes |
 | DEC-046 | **Endurecimiento medio del seed/zig (M1, M2, M6–M11, M14, M15)**: `read_line()` devuelve una copia independiente por llamada (M1); `GET_GLOBAL` en C comprueba un flag `<global>_set` y da `runtime error: undefined global variable '<name>'` como el VM (M2); el pase de ownership emite `too many bindings for ownership analysis` al superar 512 marcas/entradas en ambos frontends en vez de desactivarse en silencio (M6); el interning usa hash sembrado por proceso (M7); `Emitter` indexa constantes string en hash abierto (M8); la CLI rechaza ficheros no regulares/directorios con `'<file>' is not a regular file` (M9); `cg_writef` es dinámico (sin `tmp[2048]`) (M11); nombres de campo/variante se generan con prefijos `_f_`/`_v_` en C (M14); más de 255 parámetros da `too many parameters (max 255)` en ambos typecheckers en vez de truncar a `uint8` (M15); `--emit-c` usa `O_NOFOLLOW` y comprueba `fwrite`/`fclose` (M10, ya en #106) | Aceptada (test-pinned) | 2026-12-18 | `seed/tests/codegen/{c_keyword_fields,global_before_define,long_identifier}.astra`, `seed/tests/conformance/ui/{ownership_bindings_limit,too_many_params}.astra`, `seed/tests/run_tests.sh` (chequeos `read_line` de dos líneas y entrada directorio); primera línea seed↔zig idéntica en M6/M15 |
+| DEC-047 | **Higiene y resiliencia del frontend/backend C (B1–B7 parcial)** — la anotación de línea C cubre todos los opcodes (B1); valores función imprimen `<fn>` en C como en VM (B2); un error de parseo resetea `gt_depth` y los loops de params/campos no siembran bindings tras un `expect` fallido (B3); el techo de 32 bindings genéricos emite `too many generic bindings (max 32)` en ambos typecheckers (B4); entrada máxima configurable con `ASTRA_MAX_INPUT_BYTES` (64 MiB por defecto) y diagnóstico `error: input file '<f>' exceeds maximum size of <N> bytes` (B5); DEC-026 corrige la cita de `let y = transfer(a)` y añade su test (B6); aridad singular `expected 1 argument` (B7.1). Quedan fuera de esta tanda B7.2 (telemetría de error de lectura vs apertura, DEC-014), B7.3 (wording interno emiter) y B7.4 (ancho de `%s` en `srcloc_print`) | Aceptada (test-pinned) | 2026-12-18 | `seed/tests/codegen/fn_value_print.astra`, `ui/transfer_let_init.astra`, `ui/too_many_generic_bindings.astra`, `ui/truncated_generic_fn.astra`, `run_tests.sh` (límite de entrada), `ui/transfer_arity.astra` y `ui/method_arg_count.astra` actualizados; primera línea seed↔zig idéntica en B4 |
 
 
 ### DEC-006 — Ancho de enteros: rango en compile-time, wrap en runtime
@@ -985,9 +986,11 @@
      (formato genérico); `transfer(a + 1)` / `transfer(a[0])` →
      `transfer expects a variable`; valor-fuente (`let f = transfer`) → M1
      `transfer must be called directly as transfer(variable)` (typecheck);
-     anidado (`print(transfer(a))`, `let y = transfer(a)`, tail-expr) → M2
-     `transfer must be its own statement` (pasada de ownership). Retorna
-     void.
+     anidado (`print(transfer(a))`, tail-expr) → M2
+     `transfer must be its own statement` (pasada de ownership);
+     `let y = transfer(a)` → `variable 'y' cannot be initialized with a
+     void expression: …` (typecheck, fijado por `ui/transfer_let_init.astra`
+     y corregido en DEC-047). Retorna void.
   2. **Tipos**: solo agregados — `array`, `struct`, `enum`, `fn`, `string`,
      `optional` y `unknown`; escalares (`i32`/`i64`/`u32`/`u64`/`f64`/`bool`)
      → `transfer expects an aggregate, got <tipo>` en compile-time. Razones:
@@ -1767,3 +1770,10 @@
 - **Alternativas consideradas**: manglear en el lexer en vez de en la emisión C (afecta a todos los backends y a los dumps); ampliar el registro de ownership en lugar de reportar (coste de pila y sigue siendo finito).
 - **Coste aceptado**: `OWN_MAX_MARKS` sube de 256 a 512 en ambos frontends; un programa con >255 parámetros o >512 bindings en un bloque se rechaza limpiamente.
 - **Evidencia**: `seed/tests/codegen/{c_keyword_fields,global_before_define,long_identifier}.astra`, `seed/tests/conformance/ui/{ownership_bindings_limit,too_many_params}.astra`, `seed/tests/run_tests.sh` (chequeos de `read_line` y directorio).
+
+### DEC-047 — Higiene y resiliencia del frontend/backend C (B1–B7 parcial)
+- **Estado**: Aceptada (test-pinned).
+- **Fecha**: 2026-12-18.
+- **Decisión**: B1 (anotar `astra_line` para todo opcode), B2 (valores función `<fn>` en C), B3 (reset de `gt_depth` y guardas de `previous.text`), B4 (error en el techo de 32 bindings genéricos en seed y zig), B5 (techo configurable `ASTRA_MAX_INPUT_BYTES`, 64 MiB por defecto, en seed y zig), B6 (corrección de la cita de DEC-026 y test `ui/transfer_let_init.astra`), y B7.1 (gramática singular `expected 1 argument`).
+- **Fuera de esta tanda**: B7.2/B7.3/B7.4 (ver fila de la tabla); B7.2 choca con DEC-014 (todos los fallos de `read_file` colapsan en `cannot open file`).
+- **Evidencia**: tests citados en la tabla; `zig build` y `make debug` sin warnings.

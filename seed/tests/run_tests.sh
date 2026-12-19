@@ -374,6 +374,19 @@ else
 fi
 rm -rf "$M9_DIR"
 
+# B5: input size ceiling (ASTRA_MAX_INPUT_BYTES) rejects oversized source.
+B5_DIR="$ROOT/build/input_limit_test"
+rm -rf "$B5_DIR" && mkdir -p "$B5_DIR"
+printf 'fn main() { print(1); }\n' > "$B5_DIR/big.astra"
+if ASTRA_MAX_INPUT_BYTES=5 "$ASTRA" "$B5_DIR/big.astra" >/dev/null 2>&1; then
+    echo "FAIL input limit: oversized file was accepted"
+    fail=$((fail + 1))
+else
+    echo "ok   input size limit rejects oversized file"
+    pass=$((pass + 1))
+fi
+rm -rf "$B5_DIR"
+
 echo
 echo "----"
 echo "passed: $pass   failed: $fail"

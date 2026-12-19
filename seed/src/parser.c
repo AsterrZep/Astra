@@ -61,6 +61,10 @@ struct Parser {
  * ----------------------------------------------------------- */
 
 static void parser_error(Parser *p, const char *msg) {
+    /* B3: a parse error ends the current `<...>` context; a truncated
+     * `fn f<T` must not leave `>>` lexing as two `>` tokens for the rest
+     * of the file. */
+    p->lexer->gt_depth = 0;
     /* A TOKEN_ERROR carries the lexer's own diagnostic in its text (unterminated
      * string, integer literal out of range, bad escape…). Reporting the parser's
      * generic "unexpected token" instead threw that away and left the caller with
@@ -129,6 +133,8 @@ static bool expect(Parser *p, TokenKind kind, const char *msg) {
         if (kind == TOKEN_GT && p->lexer->gt_depth > 0)
             p->lexer->gt_depth--;
     } else {
+        if (kind == TOKEN_GT && p->lexer->gt_depth > 0)
+            p->lexer->gt_depth--;
         if (p->aborted) return false; /* the breach report already ended the diagnostics */
         srcloc_print(p->current.loc);
         fprintf(stderr, ": error: expected %s, got %s\n", msg, token_kind_name(p->current.kind));
@@ -1097,7 +1103,7 @@ static Node *parse_fn_decl(Parser *p, bool is_pub) {
     bool self_err = false;
     if (!check(p, TOKEN_RPAREN)) {
         do {
-            expect(p, TOKEN_IDENT, "parameter name");
+            if (!expect(p, TOKEN_IDENT, "parameter name")) break;
             InternedString pname = p->previous.text;
             /* A typeless `self` receiver: the name stands alone (`,` or `)`
              * follows), so `self: Point` keeps meaning an ordinary parameter
@@ -1183,7 +1189,7 @@ static Node *parse_struct_decl(Parser *p, bool is_pub) {
         /* An iteration that consumes nothing would report the same error
          * forever; the guard at the bottom of the loop bails instead. */
         uint32_t iter_start = p->current.loc.offset;
-        expect(p, TOKEN_IDENT, "field name");
+        if (!expect(p, TOKEN_IDENT, "field name")) break;
         /* field name */
         if (n->as.struct_decl.field_names.len >= n->as.struct_decl.field_names.cap) {
             size_t new_cap = n->as.struct_decl.field_names.cap == 0 ? 8 : n->as.struct_decl.field_names.cap * 2;

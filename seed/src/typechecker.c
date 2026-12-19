@@ -942,7 +942,10 @@ static size_t push_generic_bindings(TypeChecker *tc, NodeList *gens, Node *owner
         Type *pt = type_new(tc->arena, TYPE_PARAM);
         pt->as.type_param.name  = tp->as.type_param.name;
         pt->as.type_param.owner = owner;
-        if (tc->generic_len >= 32) break; /* the parser caps the list at 32 */
+        if (tc->generic_len >= 32) {
+            tc_error(tc, tp->loc, "too many generic bindings (max 32)");
+            break;
+        }
         if (!tc->generic_stack) {
             tc->generic_stack = arena_new_array(tc->arena, GenericBinding, 32);
         }
@@ -1272,6 +1275,8 @@ static Type *typecheck_method_call(TypeChecker *tc, Node *node, MethodEntry *m) 
     size_t want = m->fn_type->as.fn.param_count - 1;
     size_t got = node->as.call.args.len;
     if (got != want) {
+        if (want == 1)
+            return tc_error_type(tc, node->loc, "expected 1 argument, got %zu", got);
         return tc_error_type(tc, node->loc,
                              "expected %zu arguments, got %zu", want, got);
     }
@@ -1618,6 +1623,10 @@ static Type *ensure_struct_instance(TypeChecker *tc, Node *decl,
     };
     symbol_table_insert(tc->symbols, sym);
 
+    if (tc->generic_len + env_n > 32) {
+        tc_error(tc, loc, "too many generic bindings (max 32)");
+        return type_new(tc->arena, TYPE_ERROR);
+    }
     size_t mark = tc->generic_len;
     for (size_t i = 0; i < env_n && tc->generic_len < 32; i++) {
         if (!tc->generic_stack)
@@ -1743,6 +1752,8 @@ static Type *typecheck_generic_call(TypeChecker *tc, Node *node, Symbol *csym) {
     size_t argc = node->as.call.args.len;
 
     if (argc != fn_type->as.fn.param_count) {
+        if (fn_type->as.fn.param_count == 1)
+            return tc_error_type(tc, node->loc, "expected 1 argument, got %zu", argc);
         return tc_error_type(tc, node->loc,
                              "expected %zu arguments, got %zu",
                              fn_type->as.fn.param_count, argc);
@@ -1878,7 +1889,7 @@ static Type *typecheck_call(TypeChecker *tc, Node *node) {
         size_t argc = node->as.call.args.len;
         if (argc != 1) {
             return tc_error_type(tc, node->loc,
-                                 "expected 1 arguments, got %zu", argc);
+                                 "expected 1 argument, got %zu", argc);
         }
         Node *arg = node->as.call.args.data[0];
         if (arg->kind != NODE_IDENT) {
@@ -1991,6 +2002,8 @@ static Type *typecheck_call(TypeChecker *tc, Node *node) {
 
     size_t arg_count = node->as.call.args.len;
     if (arg_count != callee->as.fn.param_count) {
+        if (callee->as.fn.param_count == 1)
+            return tc_error_type(tc, node->loc, "expected 1 argument, got %zu", arg_count);
         return tc_error_type(tc, node->loc,
                              "expected %zu arguments, got %zu",
                              callee->as.fn.param_count, arg_count);

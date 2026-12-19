@@ -1,0 +1,7 @@
+// B6 (DEC-026 corrected): `let y = transfer(a)` is rejected by the void-
+// expression check, matching the pinned seed<->zig message.
+// EXPECT-ERROR: variable 'y' cannot be initialized with a void expression
+fn main() {
+    let mut a = [1, 2];
+    let y = transfer(a);
+}

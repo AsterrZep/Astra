@@ -139,7 +139,10 @@ static bool opcode_is_fallible(OpCode op) {
     case OPCODE_GET_GLOBAL:
         return true;
     default:
-        return false;
+        /* B1: every VM handler can raise a runtime error (stack underflow,
+         * OOM, type guard); annotating all opcodes avoids stale line 0. */
+        (void)op;
+        return true;
     }
 }
 

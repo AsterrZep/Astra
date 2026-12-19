@@ -489,7 +489,7 @@ static inline void astra_print_value_d(AstraValue v, int depth) {
             printf("enum_data");
         }
     } break;
-    case AST_FN:       printf("fn"); break;
+    case AST_FN:       printf("<fn>"); break;
     case AST_OK:       printf("ok("); astra_print_value_d(*v.as.wrapped, depth + 1); printf(")"); break;
     case AST_ERR:      printf("err("); astra_print_value_d(*v.as.wrapped, depth + 1); printf(")"); break;
     case AST_SOME:     printf("some("); astra_print_value_d(*v.as.wrapped, depth + 1); printf(")"); break;
@@ -839,7 +839,7 @@ static inline AstraValue astra_builtin_print(AstraValue *args, uint8_t argc) {
  * (sweep_emit_c.sh). */
 static inline AstraValue astra_builtin_len(AstraValue *args, uint8_t argc) {
     if (argc != 1)
-        astra_errorf("expected 1 arguments but got %u", (unsigned)argc);
+        astra_errorf("expected 1 argument but got %u", (unsigned)argc);
     AstraValue v = args[0];
     if (v.tag == AST_ARRAY && v.as.array_val)
         return astra_int(v.as.array_val->len);
@@ -857,7 +857,7 @@ static inline AstraValue astra_builtin_len(AstraValue *args, uint8_t argc) {
  * builtin_to_string so all four routes stay byte-comparable. */
 static inline AstraValue astra_builtin_to_string(AstraValue *args, uint8_t argc) {
     if (argc != 1)
-        astra_errorf("expected 1 arguments but got %u", (unsigned)argc);
+        astra_errorf("expected 1 argument but got %u", (unsigned)argc);
     AstraValue v = args[0];
     if (v.tag != AST_INT) {
         astra_errorf("to_string expects an int, got %s", astra_tag_name(v.tag));
@@ -879,7 +879,7 @@ static inline AstraValue astra_builtin_to_string(AstraValue *args, uint8_t argc)
  * report identical text (sweep_emit_c.sh compares VM vs C output). */
 static inline AstraValue astra_builtin_read_file(AstraValue *args, uint8_t argc) {
     if (argc != 1)
-        astra_errorf("expected 1 arguments but got %u", (unsigned)argc);
+        astra_errorf("expected 1 argument but got %u", (unsigned)argc);
     AstraValue p = args[0];
     if (p.tag != AST_STRING) {
         astra_errorf("expected string path, got %s", astra_tag_name(p.tag));
@@ -940,7 +940,7 @@ static inline AstraValue astra_builtin_read_file(AstraValue *args, uint8_t argc)
  * <tipo>` / `ord() of empty string`) so sweep_emit_c.sh stays byte-equal. */
 static inline AstraValue astra_builtin_ord(AstraValue *args, uint8_t argc) {
     if (argc != 1)
-        astra_errorf("expected 1 arguments but got %u", (unsigned)argc);
+        astra_errorf("expected 1 argument but got %u", (unsigned)argc);
     AstraValue v = args[0];
     if (v.tag != AST_STRING)
         astra_errorf("ord expects a string, got %s", astra_tag_name(v.tag));
@@ -1093,7 +1093,7 @@ static AstraValue astra_value_copy(AstraValue v, int depth) {
 
 static inline AstraValue astra_builtin_copy(AstraValue *args, uint8_t argc) {
     if (argc != 1)
-        astra_errorf("expected 1 arguments but got %u", (unsigned)argc);
+        astra_errorf("expected 1 argument but got %u", (unsigned)argc);
     return astra_value_copy(args[0], 0);
 }
 
@@ -1109,7 +1109,7 @@ static inline AstraValue astra_builtin_copy(AstraValue *args, uint8_t argc) {
  * source literal does. Wording mirrors vm.c's builtin_str_to_int. */
 static inline AstraValue astra_builtin_str_to_int(AstraValue *args, uint8_t argc) {
     if (argc != 1)
-        astra_errorf("expected 1 arguments but got %u", (unsigned)argc);
+        astra_errorf("expected 1 argument but got %u", (unsigned)argc);
     AstraValue s = args[0];
     if (s.tag != AST_STRING)
         astra_errorf("str_to_int expects a string, got %s", astra_tag_name(s.tag));
@@ -1151,7 +1151,7 @@ static inline AstraValue astra_builtin_str_to_int(AstraValue *args, uint8_t argc
  * so sweep_emit_c.sh stays byte-equal. */
 static inline AstraValue astra_builtin_chr(AstraValue *args, uint8_t argc) {
     if (argc != 1)
-        astra_errorf("expected 1 arguments but got %u", (unsigned)argc);
+        astra_errorf("expected 1 argument but got %u", (unsigned)argc);
     AstraValue v = args[0];
     if (v.tag != AST_INT)
         astra_errorf("chr expects an int, got %s", astra_tag_name(v.tag));
