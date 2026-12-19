@@ -1,0 +1,9 @@
+// `??` on the C backend via the lowered match.
+// EXPECT: 10
+// EXPECT: 7
+fn main() {
+    let a: i32? = some(10)
+    let z: i32? = none
+    print(a ?? 0)
+    print(z ?? 7)
+}

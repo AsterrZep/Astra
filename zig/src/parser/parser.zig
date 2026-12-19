@@ -34,24 +34,26 @@ pub const PARSER_MAX_DEPTH: u32 = 256;
 const Prec = struct {
     const none: u8 = 0;
     const assign: u8 = 1;
-    const range: u8 = 2;
-    const or_: u8 = 3;
-    const and_: u8 = 4;
-    const bit_or: u8 = 5;
-    const bit_xor: u8 = 6;
-    const bit_and: u8 = 7;
-    const eq: u8 = 8;
-    const comp: u8 = 9;
-    const shift: u8 = 10;
-    const add: u8 = 11;
-    const mul: u8 = 12;
-    const unary: u8 = 13;
-    const postfix: u8 = 14;
+    const coalesce: u8 = 2;
+    const range: u8 = 3;
+    const or_: u8 = 4;
+    const and_: u8 = 5;
+    const bit_or: u8 = 6;
+    const bit_xor: u8 = 7;
+    const bit_and: u8 = 8;
+    const eq: u8 = 9;
+    const comp: u8 = 10;
+    const shift: u8 = 11;
+    const add: u8 = 12;
+    const mul: u8 = 13;
+    const unary: u8 = 14;
+    const postfix: u8 = 15;
 };
 
 fn precOf(tag: lexer.Tag) u8 {
     return switch (tag) {
         .eq => Prec.assign,
+        .coalesce => Prec.coalesce,
         .dotdot, .dotdot_eq => Prec.range,
         .or_or => Prec.or_,
         .and_and => Prec.and_,
@@ -1089,6 +1091,29 @@ pub const Parser = struct {
 
     // ── Expressions (Pratt) ───────────────────────────────────────
 
+    /// `lhs ?? rhs` lowers to a match so every backend reuses existing match
+    /// support and evaluates rhs only on the none/err arm.
+    fn buildCoalesce(self: *Parser, left: u32, right: u32, loc: lexer.Loc) !u32 {
+        const bind = "__coalesce_payload";
+        const some_payload = try self.add(.{ .pattern_bind = bind }, loc);
+        const ok_payload = try self.add(.{ .pattern_bind = bind }, loc);
+        const some_pat = try self.add(.{ .pattern_builtin_variant = .{ .kind = .some, .payload = some_payload } }, loc);
+        const ok_pat = try self.add(.{ .pattern_builtin_variant = .{ .kind = .ok, .payload = ok_payload } }, loc);
+        const none_pat = try self.add(.{ .pattern_builtin_variant = .{ .kind = .none, .payload = null } }, loc);
+        const wild = try self.add(.{ .pattern_wildcard = {} }, loc);
+        const err_pat = try self.add(.{ .pattern_builtin_variant = .{ .kind = .err, .payload = wild } }, loc);
+        const some_body = try self.add(.{ .identifier = bind }, loc);
+        const ok_body = try self.add(.{ .identifier = bind }, loc);
+        const arms = [_]u32{
+            try self.add(.{ .match_arm = .{ .pattern = some_pat, .guard = null, .body = some_body } }, loc),
+            try self.add(.{ .match_arm = .{ .pattern = ok_pat, .guard = null, .body = ok_body } }, loc),
+            try self.add(.{ .match_arm = .{ .pattern = none_pat, .guard = null, .body = right } }, loc),
+            try self.add(.{ .match_arm = .{ .pattern = err_pat, .guard = null, .body = right } }, loc),
+        };
+        const list = try self.tree.addExtra(&arms);
+        return self.add(.{ .match_expr = .{ .target = left, .arms = list } }, loc);
+    }
+
     fn parseExpression(self: *Parser) anyerror!u32 {
         return self.parseExprPrec(Prec.none);
     }
@@ -1131,6 +1156,11 @@ pub const Parser = struct {
                 .question => {
                     const loc = self.previous.loc;
                     left = try self.add(.{ .try_expr = left }, loc);
+                },
+                .coalesce => {
+                    const loc = self.previous.loc;
+                    const right = try self.parseExprPrec(Prec.coalesce);
+                    left = try self.buildCoalesce(left, right, loc);
                 },
                 else => {
                     const loc = self.previous.loc;

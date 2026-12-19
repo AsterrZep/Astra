@@ -1,0 +1,3 @@
+// `??` needs an Option/Result on the left.
+// EXPECT-ERROR: ?? operator requires Result or Option, got integer literal
+fn main() { print(1 ?? 2) }

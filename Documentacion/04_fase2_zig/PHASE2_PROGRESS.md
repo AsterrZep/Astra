@@ -778,8 +778,8 @@ el parser en 14). Dos notas de constructs que mentían sobre `?`
 ### 10.4 Diferido
 
 `Result<T,E>` estático distinto y el tipo never `!` (Tier 2 de
-research/002 §5.2; desviaciones de ARCHITECTURE §5.3/§7.2), `??`
-coalescing, re-chequeo del `?` por instanciación genérica, y las fugas
+research/002 §5.2; desviaciones de ARCHITECTURE §5.3/§7.2), re-chequeo
+del `?` por instanciación genérica, y las fugas
 del modelo de memoria del C backend (las celdas envueltas de `some(...)`
 nunca se libera — preexistente; la suite no corre conformance con LSan).
 
@@ -790,6 +790,9 @@ nunca se libera — preexistente; la suite no corre conformance con LSan).
 `zig build test` **73/73**, paridad **92/92**, `--check-constructs` OK;
 casos positivos (fn, método, lambda anotada) verificados en VM seed,
 C backend y zig.
+
+`??` coalescing se cerró en DEC-055 (parser a `match`, seed/zig/C/LLVM).
+`Result<T,E>` y `!` siguen diferidos.
 
 ## 11. Enforcement entre fibras (fase E) — plan de gates (2026-10-28)
 

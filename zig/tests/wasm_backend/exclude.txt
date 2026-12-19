@@ -182,3 +182,5 @@ codegen/transfer_copy.astra  UnsupportedNode
 codegen/transfer_global_nil.astra  UnsupportedNode
 codegen/transfer_unique.astra  UnknownFunction
 codegen/try_nested_frames.astra  UnsupportedType
+expressions/coalesce.astra  UnsupportedType
+codegen/coalesce.astra  UnsupportedType

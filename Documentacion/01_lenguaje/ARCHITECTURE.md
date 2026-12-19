@@ -276,7 +276,7 @@ fn compute_velocity(dist: Meter, time: Second) -> Velocity {
   `TYPE_RESULT`), así que `ok`/`err` comparten el tipo del payload y el checker no
   los distingue entre sí. Se cierra en la Fase 2; hasta entonces un `err` no se
   distingue por tipo de un valor presente.
-- `??` (operador de coalescencia de nulos) **no** está implementado en Astra-0.
+- `??` (coalescencia de `none`/`err`) está implementado en Astra-0: devuelve el payload en `some`/`ok` y evalúa el lado derecho sólo en `none`/`err` (DEC-055).
 
 ### 5.4 Manejo de Errores
 

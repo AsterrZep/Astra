@@ -1,0 +1,24 @@
+// `??` coalescing: unwrap some/ok, or evaluate the rhs for none/err.
+// EXPECT: 10
+// EXPECT: rhs
+// EXPECT: 7
+// EXPECT: 4
+// EXPECT: 0
+// EXPECT: 5
+// EXPECT: 3
+fn side() -> i32 {
+    print("rhs")
+    return 7
+}
+
+fn main() {
+    let a: i32? = some(10)
+    let z: i32? = none
+    let b: i32? = none
+    print(a ?? side())       // present: rhs is not evaluated
+    print(z ?? side())       // absent: rhs runs once
+    print(ok(4) ?? 0)        // Result Ok
+    print(err(9) ?? 0)       // Result Err
+    print(z ?? b ?? 5)       // right-associative chain
+    print(z ?? 1 + 2)        // rhs binds tighter than ??
+}
