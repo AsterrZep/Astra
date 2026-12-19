@@ -980,7 +980,15 @@ static bool builtin_read_line(VM *vm, Value *args, uint8_t argc, uint32_t line, 
         vm_runtime_error(vm, line, "end of input");
         return false;
     }
-    *out = value_string(vm->stdin_buf, len);
+    /* Copy the line out of the reusable stdin scratch buffer (M1): returning
+     * the buffer itself let the next read_line overwrite the previous string. */
+    char *copy = arena_alloc(vm->arena, len > 0 ? len : 1, _Alignof(char));
+    if (!copy) {
+        vm_runtime_error(vm, line, "out of memory reading stdin");
+        return false;
+    }
+    if (len > 0) memcpy(copy, vm->stdin_buf, len);
+    *out = value_string(copy, len);
     return true;
 }
 

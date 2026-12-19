@@ -1,0 +1,5 @@
+// M5 (DEC-045): a const binding cannot be transferred.
+// EXPECT-ERROR: cannot transfer 'G': value is a constant
+const G = [1, 2];
+transfer(G);
+fn main() { print(G[0]); }

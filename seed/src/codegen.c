@@ -78,12 +78,24 @@ static void cg_write(Codegen *cg, const char *s) {
 }
 
 static void cg_writef(Codegen *cg, const char *fmt, ...) {
-    va_list args;
+    va_list args, args2;
     va_start(args, fmt);
-    char tmp[2048];
-    vsnprintf(tmp, sizeof(tmp), fmt, args);
+    va_copy(args2, args);
+    int need = vsnprintf(NULL, 0, fmt, args);
     va_end(args);
+    if (need < 0) {
+        va_end(args2);
+        astra_oom_fatal();
+    }
+    char *tmp = malloc((size_t)need + 1);
+    if (!tmp) {
+        va_end(args2);
+        astra_oom_fatal();
+    }
+    vsnprintf(tmp, (size_t)need + 1, fmt, args2);
+    va_end(args2);
     cg_write(cg, tmp);
+    free(tmp);
 }
 
 /* Write a source string as the *body* of a generated C string literal. Astra
@@ -124,6 +136,7 @@ static bool opcode_is_fallible(OpCode op) {
     case OPCODE_CALL: case OPCODE_TRY_UNWRAP:
     case OPCODE_MATCH_NONE:
     case OPCODE_EQ: case OPCODE_NEQ: case OPCODE_PRINT:
+    case OPCODE_GET_GLOBAL:
         return true;
     default:
         return false;
@@ -341,7 +354,7 @@ static void emit_struct_decls(Codegen *cg) {
         cg_write(cg, "    AstraTag _tag;\n");
         cg_write(cg, "    const char *_type_name;\n");
         for (size_t j = 0; j < si->field_count; j++) {
-            cg_writef(cg, "    AstraValue %.*s;\n",
+            cg_writef(cg, "    AstraValue _f_%.*s;\n",
                       (int)si->fields[j].len, si->fields[j].str);
         }
         cg_write(cg, "};\n\n");
@@ -384,7 +397,7 @@ static void emit_enum_decls(Codegen *cg) {
                 for (uint32_t k = 0; k < ei->field_counts[j]; k++) {
                     cg_writef(cg, "AstraValue v%u; ", k);
                 }
-                cg_writef(cg, "} %.*s;\n", (int)ei->variants[j].len, ei->variants[j].str);
+                cg_writef(cg, "} _v_%.*s;\n", (int)ei->variants[j].len, ei->variants[j].str);
             }
             cg_write(cg, "    } payload;\n");
         }
@@ -617,7 +630,8 @@ static void emit_global_decls(Codegen *cg) {
     for (size_t i = 0; i < cg->global_map_count; i++) {
         /* Builtins and ordinary globals share the plain `g_<name>` declaration
          * (for print the old special case wrote exactly this string). */
-        cg_writef(cg, "static AstraValue %s;\n", cg->global_map[i].c_name);
+        cg_writef(cg, "static AstraValue %s;\nstatic bool %s_set;\n",
+                  cg->global_map[i].c_name, cg->global_map[i].c_name);
     }
     if (cg->global_map_count > 0) cg_write(cg, "\n");
 
@@ -627,10 +641,11 @@ static void emit_global_decls(Codegen *cg) {
         const BuiltinDef *b = find_builtin(cg->global_map[i].name.str);
         if (b) {
             cg_writef(cg, "static void %s_init(void) { "
-                     "%s = astra_builtin_fn_new((AstraFnPtr)%s, 255); }\n",
+                     "%s = astra_builtin_fn_new((AstraFnPtr)%s, 255); %s_set = true; }\n",
                      cg->global_map[i].c_name,
                      cg->global_map[i].c_name,
-                     b->impl);
+                     b->impl,
+                     cg->global_map[i].c_name);
         }
     }
     if (cg->global_map_count > 0) cg_write(cg, "\n");
@@ -937,6 +952,11 @@ static void emit_instructions(Codegen *cg,
                 is.str = constants[name_idx].as.string_val.str;
                 is.len = constants[name_idx].as.string_val.len;
                 gname = make_global_cname(cg, is);
+                /* M2: a global read before its SET_GLOBAL is undefined, as in
+                 * the VM — never silently `nil` from a zeroed static. */
+                cg_writef(cg, "    if (!%s_set) astra_errorf(\"undefined global variable '", gname);
+                cg_write_c_escaped(cg, is.str, is.len);
+                cg_write(cg, "'\");\n");
             }
             cg_writef(cg, "    ASTRA_PUSH(frame, sp, %s);\n", gname);
         } break;
@@ -950,7 +970,7 @@ static void emit_instructions(Codegen *cg,
                 is.len = constants[name_idx].as.string_val.len;
                 gname = make_global_cname(cg, is);
             }
-            cg_writef(cg, "    %s = frame[--sp];\n", gname);
+            cg_writef(cg, "    %s = frame[--sp];\n    %s_set = true;\n", gname, gname);
         } break;
 
         case OPCODE_ADD:

@@ -1,0 +1,6 @@
+// M2: a global read before its definition is a runtime error in C too, with
+// the same file:line as the VM.
+// EXPECT-RUNTIME-ERROR: undefined global variable 'f'
+let x = f
+fn f() -> i32 { 42 }
+fn main() { print(x) }

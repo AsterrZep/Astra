@@ -332,6 +332,48 @@ else
 fi
 rm -rf "$SYM_DIR"
 
+# M1: read_line() must return an independent string per call (no shared buffer
+# overwritten by the next call).
+M1_DIR="$ROOT/build/readline_test"
+rm -rf "$M1_DIR" && mkdir -p "$M1_DIR"
+cat > "$M1_DIR/lines.astra" <<'ASTRA'
+fn main() {
+    let a = read_line();
+    let b = read_line();
+    print(a);
+    print(b);
+}
+ASTRA
+m1_out="$(printf 'first line here\nsecond\n' | "$ASTRA" "$M1_DIR/lines.astra" 2>&1)"
+m1_expected="$(printf 'first line here\nsecond')"
+if [ "$m1_out" != "$m1_expected" ]; then
+    echo "FAIL read_line: second call corrupted the first string"
+    printf '      got: %s\n' "$m1_out"
+    fail=$((fail + 1))
+else
+    echo "ok   read_line keeps each line independent"
+    pass=$((pass + 1))
+fi
+rm -rf "$M1_DIR"
+
+# M9: a directory is not a valid source file in any mode.
+M9_DIR="$ROOT/build/dir_input_test"
+rm -rf "$M9_DIR" && mkdir -p "$M9_DIR/adir"
+if "$ASTRA" "$M9_DIR/adir" >/dev/null 2>&1; then
+    echo "FAIL directory input: accepted as a source file"
+    fail=$((fail + 1))
+elif "$ASTRA" --emit-c "$M9_DIR/adir" >/dev/null 2>&1; then
+    echo "FAIL directory input: --emit-c accepted it"
+    fail=$((fail + 1))
+elif [ -e "$M9_DIR/adir.c" ]; then
+    echo "FAIL directory input: --emit-c created adir.c"
+    fail=$((fail + 1))
+else
+    echo "ok   directory input rejected"
+    pass=$((pass + 1))
+fi
+rm -rf "$M9_DIR"
+
 echo
 echo "----"
 echo "passed: $pass   failed: $fail"

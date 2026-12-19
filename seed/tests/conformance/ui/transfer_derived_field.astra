@@ -1,0 +1,11 @@
+// M3 (DEC-045): `let y = b.xs` aliases b; transferring the root is rejected.
+// EXPECT-ERROR: cannot transfer 'b': value is aliased by 'y'
+struct B {
+    xs: [i32]
+}
+fn main() {
+    let mut b = B { xs: [1, 2] };
+    let y = b.xs;
+    transfer(b);
+    print(y[0]);
+}

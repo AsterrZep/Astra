@@ -3043,6 +3043,11 @@ static void typecheck_const_decl(TypeChecker *tc, Node *node) {
 static void typecheck_fn_decl(TypeChecker *tc, Node *fn_node) {
     InternedString name = fn_node->as.fn_decl.name;
 
+    if (fn_node->as.fn_decl.params.len > 255) {
+        tc_error(tc, fn_node->loc, "too many parameters (max 255)");
+        return;
+    }
+
     /* DEC-015 for nested fns: a top-level `fn len()` is reported once, in
      * typecheck_module_pass, because the duplicate-function check lives there
      * and must not overwrite the diagnostic (a nested fn has no pass-1 arm,
@@ -3864,6 +3869,10 @@ static Type *typecheck_node(TypeChecker *tc, Node *node) {
     case NODE_LAMBDA: {
         /* Resolve parameter types */
         size_t param_count = node->as.lambda.params.len;
+        if (param_count > 255) {
+            tc_error(tc, node->loc, "too many parameters (max 255)");
+            return type_new(tc->arena, TYPE_VOID);
+        }
         Type **param_types = arena_new_array(tc->arena, Type *, param_count);
         for (size_t i = 0; i < param_count; i++) {
             param_types[i] = resolve_type_node(tc, node->as.lambda.param_types.data[i]);
@@ -3985,7 +3994,7 @@ static Type *typecheck_node(TypeChecker *tc, Node *node) {
  */
 
 #define OWN_MAX_ENTRIES 512
-#define OWN_MAX_MARKS   256
+#define OWN_MAX_MARKS   512
 
 typedef enum { OWN_UNIQUE, OWN_ALIASED, OWN_ESCAPED } OwnState;
 
@@ -4001,6 +4010,8 @@ typedef struct {
     bool        alive;
     OwnName     alias;           /* who aliases/carries it (message) */
     bool        alias_is_closure;
+    bool        is_param;        /* M5: cannot transfer a borrowed parameter */
+    bool        is_const;        /* M5: cannot transfer a const binding */
     size_t      decl_mark;       /* mark index at declaration (capture test) */
 } OwnEntry;
 
@@ -4011,6 +4022,8 @@ typedef struct {
     bool        saved_moved;
     OwnName     saved_alias;
     bool        saved_alias_closure;
+    bool        saved_is_param;
+    bool        saved_is_const;
     size_t      saved_decl_mark;
     size_t      saved_entry;     /* index into entries[] */
 } OwnMark;
@@ -4030,6 +4043,7 @@ typedef struct {
     size_t       lambda_depth;   /* n_marks when the lambda body was entered */
     OwnName      closure_name;   /* binding of the lambda being visited */
     bool         has_closure_name;
+    bool         limit_reported;
 } OwnWalk;
 
 static OwnName own_name(InternedString is) {
@@ -4060,10 +4074,17 @@ static OwnEntry *own_find(OwnWalk *w, OwnName name) {
 
 /* Declare (or redeclare) `name` as Unico, recording a scope mark so the
  * block exit restores the shadowed state or tombstones the new binding. */
-static OwnEntry *own_declare(OwnWalk *w, InternedString name) {
+static OwnEntry *own_declare_ex(OwnWalk *w, InternedString name, SrcLoc loc,
+                                 bool is_param, bool is_const) {
     OwnEntry *e = own_find(w, own_name(name));
-    if (w->n_marks >= OWN_MAX_MARKS || w->n_entries >= OWN_MAX_ENTRIES)
-        return NULL; /* bounded registry: bail conservatively (no state) */
+    if (w->n_marks >= OWN_MAX_MARKS || w->n_entries >= OWN_MAX_ENTRIES) {
+        /* M6: never degrade silently past the table cap. */
+        if (!w->limit_reported) {
+            own_err(w, loc, "too many bindings for ownership analysis");
+            w->limit_reported = true;
+        }
+        return NULL;
+    }
     OwnMark *m = &w->marks[w->n_marks];
     m->name = own_name(name);
     if (e) {
@@ -4072,6 +4093,8 @@ static OwnEntry *own_declare(OwnWalk *w, InternedString name) {
         m->saved_moved = e->moved;
         m->saved_alias = e->alias;
         m->saved_alias_closure = e->alias_is_closure;
+        m->saved_is_param = e->is_param;
+        m->saved_is_const = e->is_const;
         m->saved_decl_mark = e->decl_mark;
         m->saved_entry = (size_t)(e - w->entries);
         e->state = OWN_UNIQUE;
@@ -4079,6 +4102,8 @@ static OwnEntry *own_declare(OwnWalk *w, InternedString name) {
         e->alias.str = NULL;
         e->alias.len = 0;
         e->alias_is_closure = false;
+        e->is_param = is_param;
+        e->is_const = is_const;
         e->decl_mark = w->n_marks;
     } else {
         m->existed = false;
@@ -4091,10 +4116,16 @@ static OwnEntry *own_declare(OwnWalk *w, InternedString name) {
         e->alias.str = NULL;
         e->alias.len = 0;
         e->alias_is_closure = false;
+        e->is_param = is_param;
+        e->is_const = is_const;
         e->decl_mark = w->n_marks;
     }
     w->n_marks++;
     return e;
+}
+
+static OwnEntry *own_declare(OwnWalk *w, InternedString name, SrcLoc loc) {
+    return own_declare_ex(w, name, loc, false, false);
 }
 
 /* Pop scope marks down to `depth`, restoring shadowed states and
@@ -4108,6 +4139,8 @@ static void own_pop_to(OwnWalk *w, size_t depth) {
             e->state = m->saved_state;
             e->moved = m->saved_moved;
             e->alias = m->saved_alias;
+            e->is_param = m->saved_is_param;
+            e->is_const = m->saved_is_const;
             e->alias_is_closure = m->saved_alias_closure;
             e->decl_mark = m->saved_decl_mark;
         } else {
@@ -4199,6 +4232,30 @@ static void own_escape_root(OwnWalk *w, Node *n) {
     if (e) e->state = OWN_ESCAPED;
 }
 
+/* M3: root binding of a derived expression (`arr[0]`, `b.xs`). */
+static Node *own_root_ident(Node *n) {
+    while (n && (n->kind == NODE_FIELD_ACCESS || n->kind == NODE_INDEX))
+        n = n->kind == NODE_FIELD_ACCESS ? n->as.field_access.object
+                                         : n->as.index.object;
+    return (n && n->kind == NODE_IDENT) ? n : NULL;
+}
+
+/* M3: two live handles to the same aggregate — link them so transfer of
+ * either is rejected (mirror of `let y = x`). */
+static void own_link(OwnWalk *w, InternedString new_name, InternedString root_name) {
+    OwnEntry *self = own_find(w, own_name(new_name));
+    OwnEntry *other = own_find(w, own_name(root_name));
+    if (!self || !other || self->moved || other->moved) return;
+    self->state = OWN_ALIASED;
+    self->alias = own_name(root_name);
+    self->alias_is_closure = false;
+    if (other->state == OWN_UNIQUE) {
+        other->state = OWN_ALIASED;
+        other->alias = own_name(new_name);
+        other->alias_is_closure = false;
+    }
+}
+
 /* `transfer(x);` in statement position: S2 (state) then mark moved.
  * Errors sit on the call node; the S1 re-transfer sits on the argument
  * (it is a use of that ident). */
@@ -4219,6 +4276,16 @@ static void own_transfer(OwnWalk *w, Node *call, bool stmt_ok) {
     }
     if (e->moved) {
         own_err(w, arg->loc, "use of transferred variable '%.*s'",
+                (int)name.len, name.str);
+        return;
+    }
+    if (e->is_param) {
+        own_err(w, call->loc, "cannot transfer '%.*s': value is a parameter",
+                (int)name.len, name.str);
+        return;
+    }
+    if (e->is_const) {
+        own_err(w, call->loc, "cannot transfer '%.*s': value is a constant",
                 (int)name.len, name.str);
         return;
     }
@@ -4256,22 +4323,29 @@ static bool own_callee_escapes(Node *callee) {
     return !is_builtin_name(callee->as.ident.name);
 }
 
-static void own_walk_pattern(OwnWalk *w, Node *pat) {
+static void own_walk_pattern(OwnWalk *w, Node *pat,
+                             InternedString root_name, bool has_root) {
     if (!pat) return;
     switch (pat->kind) {
     case NODE_PATTERN_BIND:
-        own_declare(w, pat->as.pattern_bind.name);
+        own_declare(w, pat->as.pattern_bind.name, pat->loc);
+        if (has_root) own_link(w, pat->as.pattern_bind.name, root_name);
         break;
     case NODE_PATTERN_VARIANT_BIND:
-        for (size_t i = 0; i < pat->as.pattern_variant_bind.bindings.len; i++)
-            own_declare(w, pat->as.pattern_variant_bind.bindings.data[i]);
+        for (size_t i = 0; i < pat->as.pattern_variant_bind.bindings.len; i++) {
+            InternedString b = pat->as.pattern_variant_bind.bindings.data[i];
+            own_declare(w, b, pat->loc);
+            if (has_root) own_link(w, b, root_name);
+        }
         break;
     case NODE_PATTERN_BUILTIN_VARIANT:
-        own_walk_pattern(w, pat->as.pattern_builtin_variant.payload);
+        own_walk_pattern(w, pat->as.pattern_builtin_variant.payload,
+                         root_name, has_root);
         break;
     case NODE_PATTERN_OR:
         for (size_t i = 0; i < pat->as.pattern_or.alts.len; i++)
-            own_walk_pattern(w, pat->as.pattern_or.alts.data[i]);
+            own_walk_pattern(w, pat->as.pattern_or.alts.data[i],
+                             root_name, has_root);
         break;
     default:
         break;
@@ -4296,7 +4370,7 @@ static void own_walk_fn(OwnWalk *w, Node *fn) {
     w->has_closure_name = false;
 
     for (size_t i = 0; i < fn->as.fn_decl.params.len; i++)
-        own_declare(w, fn->as.fn_decl.params.data[i]);
+        own_declare_ex(w, fn->as.fn_decl.params.data[i], fn->loc, true, false);
     if (fn->as.fn_decl.body)
         own_visit(w, fn->as.fn_decl.body, true);
 
@@ -4319,7 +4393,7 @@ static void own_walk_lambda(OwnWalk *w, Node *n) {
     w->in_lambda = true;
     w->lambda_depth = depth;
     for (size_t i = 0; i < n->as.lambda.params.len; i++)
-        own_declare(w, n->as.lambda.params.data[i]);
+        own_declare_ex(w, n->as.lambda.params.data[i], n->loc, true, false);
     if (n->as.lambda.body)
         own_visit(w, n->as.lambda.body, true);
     own_pop_to(w, depth);
@@ -4387,7 +4461,7 @@ static void own_visit(OwnWalk *w, Node *n, bool stmt_ok) {
 
     case NODE_VAR_DECL: {
         InternedString name = n->as.var_decl.name;
-        own_declare(w, name);
+        own_declare(w, name, n->loc);
         Node *init = n->as.var_decl.value;
         if (!init) break;
         if (init->kind == NODE_IDENT) {
@@ -4395,18 +4469,15 @@ static void own_visit(OwnWalk *w, Node *n, bool stmt_ok) {
              * lambda), then `let y = x` aliases both handles — the sound
              * reading of research/026 §3.3's row (DEC-026 §3). */
             own_visit(w, init, false);
-            OwnEntry *other = own_find(w, own_name(init->as.ident.name));
-            OwnEntry *self = own_find(w, own_name(name));
-            if (self && other && !self->moved && !other->moved) {
-                self->state = OWN_ALIASED;
-                self->alias = own_name(init->as.ident.name);
-                self->alias_is_closure = false;
-                if (other->state == OWN_UNIQUE) {
-                    other->state = OWN_ALIASED;
-                    other->alias = own_name(name);
-                    other->alias_is_closure = false;
-                }
-            }
+            own_link(w, name, init->as.ident.name);
+            break;
+        }
+        if (init->kind == NODE_FIELD_ACCESS || init->kind == NODE_INDEX) {
+            /* M3: a derived initializer (`arr[0]`, `b.xs`) is a live alias
+             * of the root binding, not a fresh Unique value. */
+            own_visit(w, init, false);
+            Node *root = own_root_ident(init);
+            if (root) own_link(w, name, root->as.ident.name);
             break;
         }
         if (init->kind == NODE_LAMBDA) {
@@ -4424,7 +4495,7 @@ static void own_visit(OwnWalk *w, Node *n, bool stmt_ok) {
     }
 
     case NODE_CONST_DECL:
-        own_declare(w, n->as.const_decl.name);
+        own_declare_ex(w, n->as.const_decl.name, n->loc, false, true);
         own_visit(w, n->as.const_decl.value, false);
         break;
 
@@ -4522,28 +4593,48 @@ static void own_visit(OwnWalk *w, Node *n, bool stmt_ok) {
     case NODE_WHILE: {
         own_visit(w, n->as.while_expr.cond, false);
         OwnSnap pre = own_save(w);
+        int err_before = w->tc->error_count;
         own_visit_stmts(w, n->as.while_expr.body);
         OwnSnap body_s = own_save(w);
         own_restore(w, pre);
-        own_join(w, pre, body_s); /* conservative: entry ⊔ body, once */
+        own_join(w, pre, body_s); /* entry ⊔ body */
+        if (w->tc->error_count == err_before) {
+            /* M4: second pass from the joined state models the back-edge
+             * (use-after-transfer on iteration 2+). */
+            OwnSnap joined = own_save(w);
+            own_visit(w, n->as.while_expr.cond, false);
+            own_visit_stmts(w, n->as.while_expr.body);
+            own_restore(w, joined);
+        }
         break;
     }
 
     case NODE_FOR: {
         own_visit(w, n->as.for_expr.iter, false);
         size_t depth = w->n_marks;
-        own_declare(w, n->as.for_expr.var);
+        own_declare(w, n->as.for_expr.var, n->loc);
+        Node *root = own_root_ident(n->as.for_expr.iter);
+        if (root) own_link(w, n->as.for_expr.var, root->as.ident.name);
         OwnSnap pre = own_save(w);
+        int err_before = w->tc->error_count;
         own_visit_stmts(w, n->as.for_expr.body);
         OwnSnap body_s = own_save(w);
         own_restore(w, pre);
         own_join(w, pre, body_s);
+        if (w->tc->error_count == err_before) {
+            OwnSnap joined = own_save(w);
+            own_visit_stmts(w, n->as.for_expr.body);
+            own_restore(w, joined);
+        }
         own_pop_to(w, depth);
         break;
     }
 
     case NODE_MATCH: {
         own_visit(w, n->as.match_expr.target, false);
+        Node *mroot = own_root_ident(n->as.match_expr.target);
+        InternedString root_name = mroot ? mroot->as.ident.name : (InternedString){0};
+        bool has_root = mroot != NULL;
         OwnSnap pre = own_save(w);
         OwnSnap acc = pre;
         bool first = true;
@@ -4551,7 +4642,7 @@ static void own_visit(OwnWalk *w, Node *n, bool stmt_ok) {
             MatchArm *arm = &n->as.match_expr.arms.data[i];
             own_restore(w, pre);
             size_t depth = w->n_marks;
-            own_walk_pattern(w, arm->pattern);
+            own_walk_pattern(w, arm->pattern, root_name, has_root);
             own_visit(w, arm->guard, false);
             own_visit_stmts(w, arm->body);
             OwnSnap arm_s = own_save(w);

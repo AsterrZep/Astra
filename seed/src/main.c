@@ -1,4 +1,6 @@
+#define _POSIX_C_SOURCE 200809L
 #include "priv.h"
+#include <sys/stat.h>
 #include "codegen.h"
 #include "constructs/construct.h"
 #include <stdio.h>
@@ -31,6 +33,14 @@ static int read_file(const char *filename, char **out_src, size_t *out_len) {
     FILE *f = fopen(filename, "rb");
     if (!f) {
         fprintf(stderr, "error: cannot open file '%s'\n", filename);
+        return -1;
+    }
+
+    /* A directory opens successfully in glibc (M9): require a regular file. */
+    struct stat st;
+    if (fstat(fileno(f), &st) != 0 || !S_ISREG(st.st_mode)) {
+        fprintf(stderr, "error: '%s' is not a regular file\n", filename);
+        fclose(f);
         return -1;
     }
 

@@ -237,18 +237,67 @@ static void emit_inst_offset(Emitter *e, OpCode op, int32_t offset, uint32_t lin
  * Helper: add a constant to the pool
  * ----------------------------------------------------------- */
 
-static uint32_t add_constant(Emitter *e, Value val) {
+/* -----------------------------------------------------------
+ * String-constant index (M8)
+ * ----------------------------------------------------------- */
+
+static void str_const_insert(Emitter *e, uint32_t idx) {
+    const Value *v = &e->constants[idx];
+    const char *s = v->as.string_val.str;
+    size_t len = v->as.string_val.len;
+    size_t mask = e->str_const_cap - 1;
+    size_t slot = (size_t)fnv1a(s, len) & mask;
+    while (e->str_const_slots[slot] != 0) slot = (slot + 1) & mask;
+    e->str_const_slots[slot] = idx + 1;
+    e->str_const_count++;
+}
+
+static void str_const_rehash(Emitter *e, size_t new_cap) {
+    e->str_const_slots = arena_alloc_zero(e->arena,
+        sizeof(uint32_t) * new_cap, _Alignof(uint32_t));
+    e->str_const_cap = new_cap;
+    e->str_const_count = 0;
     for (size_t i = 0; i < e->const_len; i++) {
-        if (e->constants[i].kind != val.kind) continue;
-        switch (val.kind) {
-            case VAL_NIL:   return (uint32_t)i;
-            case VAL_BOOL:  if (e->constants[i].as.bool_val == val.as.bool_val) return (uint32_t)i; break;
-            case VAL_INT:   if (e->constants[i].as.int_val == val.as.int_val) return (uint32_t)i; break;
-            case VAL_FLOAT: if (e->constants[i].as.float_val == val.as.float_val) return (uint32_t)i; break;
-            case VAL_STRUCT_DEF:
-                if (e->constants[i].as.struct_def == val.as.struct_def) return (uint32_t)i;
-                break;
-            default: break;
+        if (e->constants[i].kind == VAL_STRING)
+            str_const_insert(e, (uint32_t)i);
+    }
+}
+
+static bool str_const_lookup(Emitter *e, const char *s, size_t len, uint32_t *out) {
+    if (e->str_const_cap == 0) return false;
+    size_t mask = e->str_const_cap - 1;
+    size_t slot = (size_t)fnv1a(s, len) & mask;
+    while (e->str_const_slots[slot] != 0) {
+        uint32_t idx = e->str_const_slots[slot] - 1;
+        const Value *v = &e->constants[idx];
+        if (v->as.string_val.len == len &&
+            (len == 0 || memcmp(v->as.string_val.str, s, len) == 0)) {
+            *out = idx;
+            return true;
+        }
+        slot = (slot + 1) & mask;
+    }
+    return false;
+}
+
+static uint32_t add_constant(Emitter *e, Value val) {
+    if (val.kind == VAL_STRING) {
+        uint32_t found;
+        if (str_const_lookup(e, val.as.string_val.str, val.as.string_val.len, &found))
+            return found;
+    } else {
+        for (size_t i = 0; i < e->const_len; i++) {
+            if (e->constants[i].kind != val.kind) continue;
+            switch (val.kind) {
+                case VAL_NIL:   return (uint32_t)i;
+                case VAL_BOOL:  if (e->constants[i].as.bool_val == val.as.bool_val) return (uint32_t)i; break;
+                case VAL_INT:   if (e->constants[i].as.int_val == val.as.int_val) return (uint32_t)i; break;
+                case VAL_FLOAT: if (e->constants[i].as.float_val == val.as.float_val) return (uint32_t)i; break;
+                case VAL_STRUCT_DEF:
+                    if (e->constants[i].as.struct_def == val.as.struct_def) return (uint32_t)i;
+                    break;
+                default: break;
+            }
         }
     }
 
@@ -271,6 +320,12 @@ static uint32_t add_constant(Emitter *e, Value val) {
     }
     uint32_t idx = (uint32_t)e->const_len;
     e->constants[e->const_len++] = val;
+    if (val.kind == VAL_STRING) {
+        if (e->str_const_cap == 0 || (e->str_const_count + 1) * 2 > e->str_const_cap)
+            str_const_rehash(e, e->str_const_cap ? e->str_const_cap * 2 : 64);
+        else
+            str_const_insert(e, idx);
+    }
     return idx;
 }
 
@@ -2397,6 +2452,9 @@ static void emit_expr_inner(Emitter *e, Node *node) {
         size_t saved_len = e->code_len;
         Value *saved_consts = e->constants;
         size_t saved_clen = e->const_len;
+        uint32_t *saved_str_slots = e->str_const_slots;
+        size_t saved_str_cap = e->str_const_cap;
+        size_t saved_str_count = e->str_const_count;
         uint16_t saved_local_count = e->local_count;
         uint8_t saved_scope_depth = e->scope_depth;
         int32_t saved_sp = e->sp;
@@ -2419,6 +2477,9 @@ static void emit_expr_inner(Emitter *e, Node *node) {
         e->constants = NULL;
         e->const_len = 0;
         e->const_cap = 0;
+        e->str_const_slots = NULL;
+        e->str_const_cap = 0;
+        e->str_const_count = 0;
         e->scope_depth = 1;
         e->local_count = 0;
         e->sp = 0;
@@ -2477,6 +2538,9 @@ static void emit_expr_inner(Emitter *e, Node *node) {
         e->constants = saved_consts;
         e->const_len = saved_clen;
         e->const_cap = saved_clen;
+        e->str_const_slots = saved_str_slots;
+        e->str_const_cap = saved_str_cap;
+        e->str_const_count = saved_str_count;
         e->local_count = saved_local_count;
         e->scope_depth = saved_scope_depth;
         e->sp = saved_sp;
@@ -2530,6 +2594,9 @@ static void emit_stmt(Emitter *e, Node *node) {
         size_t saved_len = e->code_len;
         Value *saved_consts = e->constants;
         size_t saved_clen = e->const_len;
+        uint32_t *saved_str_slots = e->str_const_slots;
+        size_t saved_str_cap = e->str_const_cap;
+        size_t saved_str_count = e->str_const_count;
         uint16_t saved_local_count = e->local_count;
         uint8_t saved_scope_depth = e->scope_depth;
         int32_t saved_sp = e->sp;
@@ -2542,6 +2609,9 @@ static void emit_stmt(Emitter *e, Node *node) {
         e->constants = NULL;
         e->const_len = 0;
         e->const_cap = 0;
+        e->str_const_slots = NULL;
+        e->str_const_cap = 0;
+        e->str_const_count = 0;
         e->scope_depth = 1;
         e->local_count = 0;
         e->sp = 0;   /* the callee starts with an empty frame of its own */
@@ -2624,6 +2694,9 @@ static void emit_stmt(Emitter *e, Node *node) {
         e->constants = saved_consts;
         e->const_len = saved_clen;
         e->const_cap = saved_clen;
+        e->str_const_slots = saved_str_slots;
+        e->str_const_cap = saved_str_cap;
+        e->str_const_count = saved_str_count;
         e->local_count = saved_local_count;
         e->scope_depth = saved_scope_depth;
         e->sp = saved_sp;

@@ -1,4 +1,5 @@
 #include "priv.h"
+#include <time.h>
 
 #define INITIAL_TABLE_SIZE 64
 #define LOAD_FACTOR_NUM    7
@@ -13,6 +14,11 @@ StringTable *string_table_create(Arena *a) {
     st->arena    = a;
     st->capacity = INITIAL_TABLE_SIZE;
     st->count    = 0;
+    /* M7: a per-process seed stops attacker-chosen colliding identifiers from
+     * filling one bucket (build-time hash DoS). */
+    uintptr_t addr_bits = (uintptr_t)a;
+    st->hash_seed = (uint32_t)time(NULL) ^ (uint32_t)(addr_bits >> 4)
+                  ^ (uint32_t)(addr_bits >> 20) ^ 0x9e3779b9u;
     st->entries  = arena_alloc_zero(a, sizeof(InternedString) * st->capacity, _Alignof(InternedString));
     return st;
 }
@@ -61,7 +67,7 @@ InternedString string_intern(StringTable *st, const char *str, size_t len) {
         st_grow(st);
     }
 
-    uint32_t hash = fnv1a(str, len);
+    uint32_t hash = fnv1a_seeded(str, len, st->hash_seed);
     size_t idx = hash % st->capacity;
 
     for (;;) {
