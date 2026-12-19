@@ -4057,6 +4057,7 @@ typedef struct {
     OwnName      closure_name;   /* binding of the lambda being visited */
     bool         has_closure_name;
     bool         limit_reported;
+    bool         loop_recheck;   /* second pass: do not recurse into loops again */
 } OwnWalk;
 
 static OwnName own_name(InternedString is) {
@@ -4376,11 +4377,13 @@ static void own_walk_fn(OwnWalk *w, Node *fn) {
     size_t saved_lambda_depth = w->lambda_depth;
     OwnName saved_closure = w->closure_name;
     bool saved_has_closure = w->has_closure_name;
+    bool saved_recheck = w->loop_recheck;
 
     w->n_entries = 0;
     w->n_marks = 0;
     w->in_lambda = false;
     w->has_closure_name = false;
+    w->loop_recheck = false;
 
     for (size_t i = 0; i < fn->as.fn_decl.params.len; i++)
         own_declare_ex(w, fn->as.fn_decl.params.data[i], fn->loc, true, false);
@@ -4395,6 +4398,7 @@ static void own_walk_fn(OwnWalk *w, Node *fn) {
     w->lambda_depth = saved_lambda_depth;
     w->closure_name = saved_closure;
     w->has_closure_name = saved_has_closure;
+    w->loop_recheck = saved_recheck;
 }
 
 /* Lambda: same sigma as the enclosing scope (captures must be visible),
@@ -4403,8 +4407,10 @@ static void own_walk_lambda(OwnWalk *w, Node *n) {
     size_t depth = w->n_marks;
     bool saved_in_lambda = w->in_lambda;
     size_t saved_lambda_depth = w->lambda_depth;
+    bool saved_recheck = w->loop_recheck;
     w->in_lambda = true;
     w->lambda_depth = depth;
+    w->loop_recheck = false;
     for (size_t i = 0; i < n->as.lambda.params.len; i++)
         own_declare_ex(w, n->as.lambda.params.data[i], n->loc, true, false);
     if (n->as.lambda.body)
@@ -4412,6 +4418,7 @@ static void own_walk_lambda(OwnWalk *w, Node *n) {
     own_pop_to(w, depth);
     w->in_lambda = saved_in_lambda;
     w->lambda_depth = saved_lambda_depth;
+    w->loop_recheck = saved_recheck;
 }
 
 static void own_visit_stmts(OwnWalk *w, Node *body) {
@@ -4611,12 +4618,16 @@ static void own_visit(OwnWalk *w, Node *n, bool stmt_ok) {
         OwnSnap body_s = own_save(w);
         own_restore(w, pre);
         own_join(w, pre, body_s); /* entry ⊔ body */
-        if (w->tc->error_count == err_before) {
+        if (!w->loop_recheck && w->tc->error_count == err_before) {
             /* M4: second pass from the joined state models the back-edge
-             * (use-after-transfer on iteration 2+). */
+             * (use-after-transfer on iteration 2+). Nested loops walk once
+             * here to keep deep nesting linear instead of exponential. */
             OwnSnap joined = own_save(w);
+            bool saved_recheck = w->loop_recheck;
+            w->loop_recheck = true;
             own_visit(w, n->as.while_expr.cond, false);
             own_visit_stmts(w, n->as.while_expr.body);
+            w->loop_recheck = saved_recheck;
             own_restore(w, joined);
         }
         break;
@@ -4634,9 +4645,12 @@ static void own_visit(OwnWalk *w, Node *n, bool stmt_ok) {
         OwnSnap body_s = own_save(w);
         own_restore(w, pre);
         own_join(w, pre, body_s);
-        if (w->tc->error_count == err_before) {
+        if (!w->loop_recheck && w->tc->error_count == err_before) {
             OwnSnap joined = own_save(w);
+            bool saved_recheck = w->loop_recheck;
+            w->loop_recheck = true;
             own_visit_stmts(w, n->as.for_expr.body);
+            w->loop_recheck = saved_recheck;
             own_restore(w, joined);
         }
         own_pop_to(w, depth);

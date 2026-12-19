@@ -230,6 +230,7 @@ const OwnWalk = struct {
     closure_name: []const u8 = "",
     has_closure_name: bool = false,
     limit_reported: bool = false,
+    loop_recheck: bool = false,
 };
 
 fn ownFindIdx(w: *OwnWalk, name: []const u8) ?usize {
@@ -3038,11 +3039,13 @@ pub const TypeChecker = struct {
         const saved_lambda_depth = w.lambda_depth;
         const saved_closure = w.closure_name;
         const saved_has = w.has_closure_name;
+        const saved_recheck = w.loop_recheck;
 
         w.n_entries = 0;
         w.n_marks = 0;
         w.in_lambda = false;
         w.has_closure_name = false;
+        w.loop_recheck = false;
 
         for (self.tree.extraSlice(f.params)) |p| {
             const pn = self.tree.node(p);
@@ -3057,6 +3060,7 @@ pub const TypeChecker = struct {
         w.lambda_depth = saved_lambda_depth;
         w.closure_name = saved_closure;
         w.has_closure_name = saved_has;
+        w.loop_recheck = saved_recheck;
     }
 
     fn ownWalkLambda(self: *TypeChecker, w: *OwnWalk, idx: u32) void {
@@ -3064,8 +3068,10 @@ pub const TypeChecker = struct {
         const depth = w.n_marks;
         const saved_in_lambda = w.in_lambda;
         const saved_lambda_depth = w.lambda_depth;
+        const saved_recheck = w.loop_recheck;
         w.in_lambda = true;
         w.lambda_depth = depth;
+        w.loop_recheck = false;
         for (self.tree.extraSlice(l.params)) |p| {
             const pn = self.tree.node(p);
             if (isTag(pn, .param)) ownDeclareEx(self, w, pn.param.name, self.tree.loc(idx), true, false);
@@ -3074,6 +3080,7 @@ pub const TypeChecker = struct {
         ownPopTo(w, depth);
         w.in_lambda = saved_in_lambda;
         w.lambda_depth = saved_lambda_depth;
+        w.loop_recheck = saved_recheck;
     }
 
     fn ownVisitStmts(self: *TypeChecker, w: *OwnWalk, body: u32) void {
@@ -3224,11 +3231,15 @@ pub const TypeChecker = struct {
                 const body_s = ownSave(self.a, w);
                 ownRestore(w, pre);
                 ownJoin(w, pre, body_s);
-                if (self.error_count == err_before) {
+                if (!w.loop_recheck and self.error_count == err_before) {
                     // M4: second pass from the joined state models the back-edge.
+                    // Nested loops walk once here to keep deep nesting linear.
                     const joined = ownSave(self.a, w);
+                    const saved_recheck = w.loop_recheck;
+                    w.loop_recheck = true;
                     self.ownVisit(w, wh.cond, false);
                     self.ownVisitStmts(w, wh.body);
+                    w.loop_recheck = saved_recheck;
                     ownRestore(w, joined);
                 }
             },
@@ -3246,9 +3257,12 @@ pub const TypeChecker = struct {
                 const body_s = ownSave(self.a, w);
                 ownRestore(w, pre);
                 ownJoin(w, pre, body_s);
-                if (self.error_count == err_before) {
+                if (!w.loop_recheck and self.error_count == err_before) {
                     const joined = ownSave(self.a, w);
+                    const saved_recheck = w.loop_recheck;
+                    w.loop_recheck = true;
                     self.ownVisitStmts(w, fe.body);
+                    w.loop_recheck = saved_recheck;
                     ownRestore(w, joined);
                 }
                 ownPopTo(w, depth);
