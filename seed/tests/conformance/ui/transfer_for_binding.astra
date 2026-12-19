@@ -1,0 +1,9 @@
+// M3 (DEC-045): a for-in binding is an alias of the iterated container.
+// EXPECT-ERROR: cannot transfer 'e': value is aliased by 'arr'
+fn main() {
+    let mut arr = [[1, 2], [3, 4]];
+    for e in arr {
+        transfer(e);
+    }
+    print(arr[0][0]);
+}

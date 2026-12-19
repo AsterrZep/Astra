@@ -1,0 +1,7 @@
+// M3 (DEC-045): a match binding is an alias of the matched value.
+// EXPECT-ERROR: cannot transfer 'x': value is aliased by 'o'
+fn main() {
+    let o = some([1, 2]);
+    match o { some(x) => { transfer(x); }, none => {} }
+    print(o);
+}

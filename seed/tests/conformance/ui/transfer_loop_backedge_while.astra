@@ -1,0 +1,12 @@
+// M4 (DEC-045): a transfer inside a while loop is a use-after-move on the
+// next iteration, so the loop body is revalidated from the joined state.
+// EXPECT-ERROR: use of transferred variable 'a'
+fn main() {
+    let mut a = [1, 2];
+    let mut i = 0;
+    while i < 2 {
+        i = i + 1;
+        print(a[0]);
+        transfer(a);
+    }
+}

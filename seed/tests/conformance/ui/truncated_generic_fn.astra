@@ -1,0 +1,4 @@
+// B3 (DEC-047): a truncated `fn f<T` reports the missing '>' and does not leak
+// generic lexer state into later tokens.
+// EXPECT-ERROR: expected '>', got NEWLINE
+fn f<T

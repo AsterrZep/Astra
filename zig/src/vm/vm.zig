@@ -1381,6 +1381,8 @@ pub const VM = struct {
                         if (!self.push(result)) return .runtime_error;
                     } else {
                         if (argc != fn_obj.param_count) {
+                            if (fn_obj.param_count == 1)
+                                return self.rt(line, "expected 1 argument but got {d}", .{argc});
                             return self.rt(line, "expected {d} arguments but got {d}", .{ fn_obj.param_count, argc });
                         }
                         if (self.frame_count >= VM_CALL_DEPTH) {
@@ -1572,7 +1574,7 @@ pub const VM = struct {
     /// the seed's builtin_len so all routes print identical text.
     fn builtinLen(self: *VM, args: []const Value, line: u32) ?Value {
         if (args.len != 1) {
-            _ = self.rt(line, "expected 1 arguments but got {d}", .{args.len});
+            _ = self.rt(line, "expected 1 argument but got {d}", .{args.len});
             return null;
         }
         const obj = args[0];
@@ -1593,7 +1595,7 @@ pub const VM = struct {
     /// Returns null with the VM error already set.
     fn builtinToString(self: *VM, args: []const Value, line: u32) ?Value {
         if (args.len != 1) {
-            _ = self.rt(line, "expected 1 arguments but got {d}", .{args.len});
+            _ = self.rt(line, "expected 1 argument but got {d}", .{args.len});
             return null;
         }
         const v = args[0];
@@ -1619,7 +1621,7 @@ pub const VM = struct {
     /// Returns null with the VM error already set.
     fn builtinReadFile(self: *VM, args: []const Value, line: u32) ?Value {
         if (args.len != 1) {
-            _ = self.rt(line, "expected 1 arguments but got {d}", .{args.len});
+            _ = self.rt(line, "expected 1 argument but got {d}", .{args.len});
             return null;
         }
         const p = args[0];
@@ -1628,8 +1630,11 @@ pub const VM = struct {
             return null;
         }
         const io = std.Io.Threaded.global_single_threaded.io();
-        const data = std.Io.Dir.cwd().readFileAlloc(io, p.string, self.a, .unlimited) catch {
-            _ = self.rt(line, "cannot open file '{s}'", .{p.string});
+        const data = std.Io.Dir.cwd().readFileAlloc(io, p.string, self.a, .unlimited) catch |err| {
+            if (err == error.IsDir or err == error.InputOutput)
+                _ = self.rt(line, "cannot read file '{s}'", .{p.string})
+            else
+                _ = self.rt(line, "cannot open file '{s}'", .{p.string});
             return null;
         };
         return bc.vString(data);
@@ -1642,7 +1647,7 @@ pub const VM = struct {
     /// the seed's builtin_ord so all four routes print identical text.
     fn builtinOrd(self: *VM, args: []const Value, line: u32) ?Value {
         if (args.len != 1) {
-            _ = self.rt(line, "expected 1 arguments but got {d}", .{args.len});
+            _ = self.rt(line, "expected 1 argument but got {d}", .{args.len});
             return null;
         }
         const s = args[0];
@@ -1837,7 +1842,7 @@ pub const VM = struct {
     /// typecheck rejects every scalar receiver and the bare form.
     fn builtinCopy(self: *VM, args: []const Value, line: u32) ?Value {
         if (args.len != 1) {
-            _ = self.rt(line, "expected 1 arguments but got {d}", .{args.len});
+            _ = self.rt(line, "expected 1 argument but got {d}", .{args.len});
             return null;
         }
         return self.valueCopy(args[0], 0, line);
@@ -1854,7 +1859,7 @@ pub const VM = struct {
     /// literal does. Returns null with the VM error set.
     fn builtinStrToInt(self: *VM, args: []const Value, line: u32) ?Value {
         if (args.len != 1) {
-            _ = self.rt(line, "expected 1 arguments but got {d}", .{args.len});
+            _ = self.rt(line, "expected 1 argument but got {d}", .{args.len});
             return null;
         }
         const s = args[0];
@@ -1912,7 +1917,7 @@ pub const VM = struct {
     /// with the VM error set; the wording mirrors the seed's builtin_chr.
     fn builtinChr(self: *VM, args: []const Value, line: u32) ?Value {
         if (args.len != 1) {
-            _ = self.rt(line, "expected 1 arguments but got {d}", .{args.len});
+            _ = self.rt(line, "expected 1 argument but got {d}", .{args.len});
             return null;
         }
         const v = args[0];

@@ -1177,11 +1177,63 @@ pub const Emitter = struct {
         };
     }
 
+    fn nodeKindName(n: ast.Node) []const u8 {
+        return switch (n) {
+            .int_literal => "IntLit",
+            .float_literal => "FloatLit",
+            .string_literal => "StringLit",
+            .bool_literal => "BoolLit",
+            .some_expr => "SomeExpr",
+            .none_expr => "NoneExpr",
+            .ok_expr => "OkExpr",
+            .err_expr => "ErrExpr",
+            .try_expr => "TryExpr",
+            .identifier => "Ident",
+            .binary_expr => "BinaryOp",
+            .unary_expr => "UnaryOp",
+            .call_expr => "Call",
+            .index_expr => "Index",
+            .array_literal => "ArrayLit",
+            .range_expr => "Range",
+            .lambda_expr => "Lambda",
+            .struct_literal => "StructLit",
+            .payload => "Payload",
+            .field_access => "FieldAccess",
+            .pattern_wildcard => "PatternWildcard",
+            .pattern_bind => "PatternBind",
+            .pattern_variant_bind => "PatternVariantBind",
+            .pattern_builtin_variant => "PatternBuiltinVariant",
+            .pattern_or => "PatternOr",
+            .block => "Block",
+            .if_expr => "If",
+            .while_expr => "While",
+            .for_expr => "For",
+            .match_expr => "Match",
+            .return_stmt => "Return",
+            .break_stmt => "Break",
+            .continue_stmt => "Continue",
+            .assignment => "Assign",
+            .compound_assignment => "CompoundAssign",
+            .fn_decl => "FnDecl",
+            .struct_decl => "StructDecl",
+            .enum_decl => "EnumDecl",
+            .const_decl => "ConstDecl",
+            .var_decl => "VarDecl",
+            .type_ident => "TypeIdent",
+            .type_optional => "TypeOptional",
+            .type_array => "TypeArray",
+            .type_fn => "TypeFn",
+            .type_param => "TypeParam",
+            .source_file => "Module",
+            else => "?",
+        };
+    }
+
     fn spCheck(self: *Emitter, idx: u32, before: i32, expected: i32, where: []const u8) void {
         const want = before + expected;
         if (self.sp == want) return;
         const n = self.tree.node(idx);
-        self.err(self.line(idx), "internal: stack imbalance in {s} {s}: expected height {d}, emitter computed {d}", .{ where, @tagName(n), want, self.sp });
+        self.err(self.line(idx), "internal: stack imbalance in {s} {s}: expected height {d}, emitter computed {d}", .{ where, nodeKindName(n), want, self.sp });
         self.sp = want;
     }
 

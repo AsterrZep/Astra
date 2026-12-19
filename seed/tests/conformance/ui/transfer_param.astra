@@ -1,0 +1,12 @@
+// M5 (DEC-045): parameters are borrowed in v1; the caller keeps its handle,
+// so transferring a parameter is rejected at compile time.
+// EXPECT-ERROR: cannot transfer 'a': value is a parameter
+fn consume(a: [i32]) {
+    transfer(a);
+    print("moved");
+}
+fn main() {
+    let mut x = [1, 2];
+    consume(x);
+    print(x[0]);
+}
