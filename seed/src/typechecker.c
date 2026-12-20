@@ -19,6 +19,13 @@ static Type *type_new_optional(Arena *a, Type *inner) {
     return t;
 }
 
+static Type *type_new_result(Arena *a, Type *ok, Type *err) {
+    Type *t = type_new(a, TYPE_RESULT);
+    t->as.result.ok = ok;
+    t->as.result.err = err;
+    return t;
+}
+
 static Type *type_new_array(Arena *a, Type *elem, Node *size) {
     Type *t = type_new(a, TYPE_ARRAY);
     t->as.array.elem = elem;
@@ -66,6 +73,9 @@ bool type_eq(Type *a, Type *b) {
     switch (a->kind) {
     case TYPE_OPTIONAL:
         return type_eq(a->as.optional.inner, b->as.optional.inner);
+    case TYPE_RESULT:
+        return type_eq(a->as.result.ok, b->as.result.ok) &&
+               type_eq(a->as.result.err, b->as.result.err);
     case TYPE_ARRAY:
         return type_eq(a->as.array.elem, b->as.array.elem);
     case TYPE_FN:
@@ -119,6 +129,7 @@ static const char *type_kind_name(TypeKind kind) {
     case TYPE_FLOAT:    return "f64";
     case TYPE_STRING:   return "string";
     case TYPE_OPTIONAL: return "optional";
+    case TYPE_RESULT:   return "Result";
     case TYPE_ARRAY:    return "array";
     case TYPE_FN:       return "fn";
     case TYPE_STRUCT:   return "struct";
@@ -150,6 +161,13 @@ void type_print(Type *t) {
     case TYPE_OPTIONAL:
         printf("?");
         type_print(t->as.optional.inner);
+        break;
+    case TYPE_RESULT:
+        printf("Result<");
+        type_print(t->as.result.ok);
+        printf(", ");
+        type_print(t->as.result.err);
+        printf(">");
         break;
     case TYPE_ARRAY:
         printf("[");
@@ -985,6 +1003,18 @@ static Type *resolve_type_node(TypeChecker *tc, Node *node) {
         if (name.len == 3 && memcmp(name.str, "f64", 3) == 0) return type_new(tc->arena, TYPE_FLOAT);
         if (name.len == 6 && memcmp(name.str, "string", 6) == 0) return type_new(tc->arena, TYPE_STRING);
 
+        /* DEC-056: built-in Result<T, E> keeps ok/err payload types apart. */
+        if (name.len == 6 && memcmp(name.str, "Result", 6) == 0) {
+            NodeList *gargs = &node->as.type_ident.generics;
+            if (gargs->len != 2)
+                return tc_error_type(tc, node->loc, "Result requires 2 type arguments");
+            Type *okt = resolve_type_node(tc, gargs->data[0]);
+            if (type_is_error(okt)) return okt;
+            Type *errt = resolve_type_node(tc, gargs->data[1]);
+            if (type_is_error(errt)) return errt;
+            return type_new_result(tc->arena, okt, errt);
+        }
+
         /* Type arguments (Phase 2.4 step 3b): `Box<i32>` materializes a
          * cached instance of the generic declaration. Primitives above never
          * take arguments, and a bare unknown base keeps the plain message
@@ -1319,6 +1349,9 @@ static bool type_mentions_param_of(Type *t, Node *fn) {
     switch (t->kind) {
     case TYPE_PARAM:   return t->as.type_param.owner == fn;
     case TYPE_OPTIONAL: return type_mentions_param_of(t->as.optional.inner, fn);
+    case TYPE_RESULT:
+        return type_mentions_param_of(t->as.result.ok, fn) ||
+               type_mentions_param_of(t->as.result.err, fn);
     case TYPE_ARRAY:   return type_mentions_param_of(t->as.array.elem, fn);
     case TYPE_FN:
         for (size_t i = 0; i < t->as.fn.param_count; i++)
@@ -1347,6 +1380,12 @@ static Type *type_subst(TypeChecker *tc, Type *t, Node *fn,
         Type *inner = type_subst(tc, t->as.optional.inner, fn, env, env_n);
         if (inner == t->as.optional.inner) return t;
         return type_new_optional(tc->arena, inner);
+    }
+    case TYPE_RESULT: {
+        Type *ok = type_subst(tc, t->as.result.ok, fn, env, env_n);
+        Type *er = type_subst(tc, t->as.result.err, fn, env, env_n);
+        if (ok == t->as.result.ok && er == t->as.result.err) return t;
+        return type_new_result(tc->arena, ok, er);
     }
     case TYPE_ARRAY: {
         Type *elem = type_subst(tc, t->as.array.elem, fn, env, env_n);
@@ -1403,6 +1442,13 @@ static void mangle_type_str(Type *t, char *buf, size_t cap, size_t *pos,
     case TYPE_OPTIONAL:
         PUT('?');
         mangle_type_str(t->as.optional.inner, buf, cap, pos, ov);
+        break;
+    case TYPE_RESULT:
+        PUTS("Result<", 7);
+        mangle_type_str(t->as.result.ok, buf, cap, pos, ov);
+        PUT(',');
+        mangle_type_str(t->as.result.err, buf, cap, pos, ov);
+        PUT('>');
         break;
     case TYPE_ARRAY:
         PUT('[');
@@ -2400,7 +2446,8 @@ static Type *typecheck_for(TypeChecker *tc, Node *node) {
 /* Validate one pattern against the match target. `covered` records which
  * variants of an enum target were handled, for exhaustiveness checking. */
 static void check_pattern(TypeChecker *tc, Node *pat, Type *target,
-                          bool *has_wildcard, bool *covered, size_t covered_n) {
+                          bool *has_wildcard, bool *covered, size_t covered_n,
+                          bool coalesce) {
     if (!pat) return;
 
     switch (pat->kind) {
@@ -2411,7 +2458,7 @@ static void check_pattern(TypeChecker *tc, Node *pat, Type *target,
     case NODE_PATTERN_OR: {
         for (size_t i = 0; i < pat->as.pattern_or.alts.len; i++) {
             check_pattern(tc, pat->as.pattern_or.alts.data[i], target,
-                          has_wildcard, covered, covered_n);
+                          has_wildcard, covered, covered_n, coalesce);
         }
         return;
     }
@@ -2552,6 +2599,20 @@ static void check_pattern(TypeChecker *tc, Node *pat, Type *target,
         /* ok(v), err(e), some(x), none — builtin variant patterns */
         BuiltinVariantKind bvk = pat->as.pattern_builtin_variant.kind;
         Node *payload = pat->as.pattern_builtin_variant.payload;
+        if (target->kind == TYPE_RESULT) {
+            if ((bvk == BUILTIN_VARIANT_SOME || bvk == BUILTIN_VARIANT_NONE) && !coalesce) {
+                tc_error(tc, pat->loc, "match pattern is not valid for Result");
+                return;
+            }
+            bool is_ok = (bvk == BUILTIN_VARIANT_OK || bvk == BUILTIN_VARIANT_SOME);
+            if (covered && covered_n >= 2) covered[is_ok ? 0 : 1] = true;
+            if (payload) {
+                Type *pt = is_ok ? target->as.result.ok : target->as.result.err;
+                bool payload_wildcard = false;
+                check_pattern(tc, payload, pt, &payload_wildcard, covered, covered_n, coalesce);
+            }
+            return;
+        }
         if (bvk == BUILTIN_VARIANT_NONE) {
             /* none matches nil (no payload to bind); on an optional target
              * it covers the absence slot (audit §3.4). */
@@ -2576,7 +2637,7 @@ static void check_pattern(TypeChecker *tc, Node *pat, Type *target,
             /* A wildcard inside a payload (`err(_)`) does not make the whole
              * match exhaustive; only a top-level `_` does. */
             bool payload_wildcard = false;
-            check_pattern(tc, payload, pt, &payload_wildcard, covered, covered_n);
+            check_pattern(tc, payload, pt, &payload_wildcard, covered, covered_n, coalesce);
         }
         return;
     }
@@ -2606,7 +2667,7 @@ static Type *typecheck_match(TypeChecker *tc, Node *node) {
     bool coalesce = match_is_coalesce(node);
     Type *target = typecheck_node(tc, node->as.match_expr.target);
     if (type_is_error(target)) return target;
-    if (coalesce && target->kind != TYPE_OPTIONAL) {
+    if (coalesce && target->kind != TYPE_OPTIONAL && target->kind != TYPE_RESULT) {
         return tc_error_type(tc, node->loc,
                              "?? operator requires Result or Option, got %s",
                              type_kind_name(target->kind));
@@ -2618,7 +2679,7 @@ static Type *typecheck_match(TypeChecker *tc, Node *node) {
          * (some/ok/err), slot 1 = none. Without this the check never ran
          * for optionals and `match x { some(v) => v }` returned nil under
          * an i32 promise (audit §3.4). */
-        : (target->kind == TYPE_OPTIONAL ? 2
+        : (target->kind == TYPE_OPTIONAL || target->kind == TYPE_RESULT ? 2
         /* bool has a finite, enumerable space too: slot 0 = false,
          * slot 1 = true (audit §3.8). Scalars get no slots: their space
          * is infinite (and Astra-0 has no range patterns), so coverage
@@ -2640,7 +2701,7 @@ static Type *typecheck_match(TypeChecker *tc, Node *node) {
         bool guard_wildcard = false;
         check_pattern(tc, arm->pattern, target,
                       arm->guard ? &guard_wildcard : &has_wildcard,
-                      arm->guard ? NULL : covered, covered_n);
+                      arm->guard ? NULL : covered, covered_n, coalesce);
         /* An unguarded bare binding matches every value, like `_`. */
         if (!arm->guard && arm->pattern->kind == NODE_PATTERN_BIND)
             has_wildcard = true;
@@ -2696,6 +2757,11 @@ static Type *typecheck_match(TypeChecker *tc, Node *node) {
         if (!covered[1])
             tc_error(tc, node->loc,
                      "non-exhaustive match: missing 'none' arm");
+    } else if (!has_wildcard && target->kind == TYPE_RESULT) {
+        if (!covered[0])
+            tc_error(tc, node->loc, "non-exhaustive match: missing 'ok' arm");
+        if (!covered[1])
+            tc_error(tc, node->loc, "non-exhaustive match: missing 'err' arm");
     } else if (!has_wildcard && target->kind == TYPE_BOOL) {
         if (!covered[0])
             tc_error(tc, node->loc,
@@ -3835,10 +3901,9 @@ static void try_check_enclosing_return(TypeChecker *tc, SrcLoc loc) {
     /* No tracked return (module level, unannotated fn/lambda): reject.
      * An unresolvable annotation was already reported — don't pile on. */
     if (ret && (ret->kind == TYPE_ERROR || ret->kind == TYPE_UNKNOWN)) return;
-    if (ret && ret->kind == TYPE_OPTIONAL) return;
+    if (ret && (ret->kind == TYPE_OPTIONAL || ret->kind == TYPE_RESULT)) return;
     tc_error(tc, loc,
-             "? operator requires the enclosing function to return an "
-             "optional type");
+             "? operator requires the enclosing function to return Result or Option");
 }
 
 /* ============================================================
@@ -3884,12 +3949,12 @@ static Type *typecheck_node(TypeChecker *tc, Node *node) {
     case NODE_OK_EXPR: {
         Type *inner = typecheck_node(tc, node->as.ok_expr.value);
         if (type_is_error(inner)) return inner;
-        return type_new_optional(tc->arena, inner);
+        return type_new_result(tc->arena, inner, type_new(tc->arena, TYPE_UNKNOWN));
     }
     case NODE_ERR_EXPR: {
         Type *inner = typecheck_node(tc, node->as.err_expr.value);
         if (type_is_error(inner)) return inner;
-        return type_new_optional(tc->arena, inner);
+        return type_new_result(tc->arena, type_new(tc->arena, TYPE_UNKNOWN), inner);
     }
     case NODE_TRY_EXPR: {
         Type *inner = typecheck_node(tc, node->as.try_expr.inner);
@@ -3904,7 +3969,8 @@ static Type *typecheck_node(TypeChecker *tc, Node *node) {
          * optional (`let v: i32? = none; v?`) or `return none`. The
          * enclosing return must be optional for the unwind path to
          * type-check. */
-        if (inner->kind != TYPE_OPTIONAL && inner->kind != TYPE_PARAM) {
+        if (inner->kind != TYPE_OPTIONAL && inner->kind != TYPE_RESULT &&
+            inner->kind != TYPE_PARAM) {
             tc_error(tc, node->loc,
                      "? operator requires Result or Option, got %s",
                      type_kind_name(inner->kind));
@@ -3912,6 +3978,7 @@ static Type *typecheck_node(TypeChecker *tc, Node *node) {
         }
         try_check_enclosing_return(tc, node->loc);
         if (inner->kind == TYPE_OPTIONAL) return inner->as.optional.inner;
+        if (inner->kind == TYPE_RESULT) return inner->as.result.ok;
         return inner;
     }
     case NODE_RANGE:      return tc_error_type(tc, node->loc,

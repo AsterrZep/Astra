@@ -726,6 +726,7 @@ typedef enum {
     TYPE_FLOAT,
     TYPE_STRING,
     TYPE_OPTIONAL,
+    TYPE_RESULT,    /* Result<T, E>: static ok/err payloads (DEC-056) */
     TYPE_ARRAY,
     TYPE_FN,
     TYPE_STRUCT,
@@ -757,6 +758,7 @@ struct Type {
     TypeKind kind;
     union {
         struct { Type *inner; } optional;
+        struct { Type *ok; Type *err; } result;
         struct { Type *elem; Node *size; } array;
         struct { Type **params; size_t param_count; Type *ret; } fn;
         struct {

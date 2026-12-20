@@ -265,17 +265,16 @@ fn compute_velocity(dist: Meter, time: Second) -> Velocity {
 ### 5.3 Opcionales y Nulos
 
 - Sin `null`/`None` tradicional. Uso de opcionales explícitos: `let nombre: String? = none`.
-- **Estado en Astra-0 (2026-09-21).** La ausencia se escribe `none` (`null` está
-  eliminado del lenguaje: pedirlo da `undefined variable 'null'`). `some(x)`,
-  `ok(x)`, `err(x)` y `none` producen **valores etiquetados**: su tipo estático es
-  un opcional sobre el payload y el tag vive en runtime (`research/002` §5.2 sitúa
-  Option/Result en Tier 2). El operador `?` quita la capa: devuelve el payload o
-  desenrolla el frame con la ausencia/error. Verificado en ambos backends por
-  `tests/conformance/enums/try_operator.astra`.
-- **Desviación conocida:** `Result` no tiene tipo estático propio (no existe
-  `TYPE_RESULT`), así que `ok`/`err` comparten el tipo del payload y el checker no
-  los distingue entre sí. Se cierra en la Fase 2; hasta entonces un `err` no se
-  distingue por tipo de un valor presente.
+- **Estado en Astra-0 (2026-12-19).** La ausencia se escribe `none` (`null` está
+  eliminado del lenguaje: pedirlo da `undefined variable 'null'`). `some(x)` y
+  `none` tienen tipo `T?`; `ok(x)` y `err(e)` tienen tipo `Result<T, unknown>` /
+  `Result<unknown, E>` (DEC-056). El tag vive en runtime (`research/002` §5.2
+  sitúa Option/Result en Tier 2). El operador `?` quita la capa: devuelve el
+  payload o desenrolla el frame con la ausencia/error. Verificado en ambos
+  backends por `tests/conformance/enums/try_operator.astra` y
+  `result_static.astra`.
+- `Result<T, E>` es un tipo estático distinto de `Option<T>` (DEC-056):
+  `match` usa `ok(v)`/`err(e)`, `?` devuelve el payload ok y `??` acepta ambos.
 - `??` (coalescencia de `none`/`err`) está implementado en Astra-0: devuelve el payload en `some`/`ok` y evalúa el lado derecho sólo en `none`/`err` (DEC-055).
 
 ### 5.4 Manejo de Errores

@@ -184,3 +184,5 @@ codegen/transfer_unique.astra  UnknownFunction
 codegen/try_nested_frames.astra  UnsupportedType
 expressions/coalesce.astra  UnsupportedType
 codegen/coalesce.astra  UnsupportedType
+enums/result_static.astra  UnsupportedType
+codegen/result_static.astra  UnsupportedType

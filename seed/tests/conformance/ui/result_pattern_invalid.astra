@@ -1,0 +1,9 @@
+// Option patterns do not match a Result target (DEC-056).
+// EXPECT-ERROR: match pattern is not valid for Result
+fn main() {
+    let r: Result<i32, string> = ok(1)
+    match r {
+        some(v) => print(v),
+        err(e) => print(e),
+    }
+}

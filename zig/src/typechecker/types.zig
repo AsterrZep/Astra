@@ -42,6 +42,7 @@ pub const Kind = enum {
     float, // f64
     string,
     optional,
+    result,
     array,
     fn_type,
     struct_,
@@ -69,6 +70,7 @@ pub const Kind = enum {
             .float => "f64",
             .string => "string",
             .optional => "optional",
+            .result => "Result",
             .array => "array",
             .fn_type => "fn",
             .struct_ => "struct",
@@ -94,6 +96,8 @@ pub const VariantLayout = struct {
 pub const Type = struct {
     kind: Kind,
     inner: ?*Type = null, // optional
+    ok: ?*Type = null, // result
+    err: ?*Type = null, // result
     elem: ?*Type = null, // array
     params: []const *Type = &.{}, // fn
     ret: ?*Type = null, // fn (normalized to void at interning, never null in practice)
@@ -127,6 +131,7 @@ pub fn typeEq(a: *const Type, b: *const Type) bool {
     if (a.kind != b.kind) return false;
     return switch (a.kind) {
         .optional => typeEq(a.inner.?, b.inner.?),
+        .result => typeEq(a.ok.?, b.ok.?) and typeEq(a.err.?, b.err.?),
         .array => typeEq(a.elem.?, b.elem.?),
         .fn_type => blk: {
             if (a.params.len != b.params.len) break :blk false;
@@ -152,6 +157,8 @@ pub const TypePool = struct {
         kind: Kind,
         elem: ?*Type = null, // array
         inner: ?*Type = null, // optional
+        ok: ?*Type = null, // result
+        err: ?*Type = null, // result
         params: []const *Type = &.{}, // fn
         ret: ?*Type = null, // fn
         name: []const u8 = "", // struct / enum / param
@@ -164,6 +171,8 @@ pub const TypePool = struct {
             h.update(std.mem.asBytes(&@intFromEnum(k.kind)));
             if (k.elem) |p| h.update(std.mem.asBytes(&@intFromPtr(p)));
             if (k.inner) |p| h.update(std.mem.asBytes(&@intFromPtr(p)));
+            if (k.ok) |p| h.update(std.mem.asBytes(&@intFromPtr(p)));
+            if (k.err) |p| h.update(std.mem.asBytes(&@intFromPtr(p)));
             if (k.ret) |p| h.update(std.mem.asBytes(&@intFromPtr(p)));
             for (k.params) |p| h.update(std.mem.asBytes(&@intFromPtr(p)));
             h.update(k.name);
@@ -181,6 +190,7 @@ pub const TypePool = struct {
                 else => {},
             }
             if (a.elem != b.elem or a.inner != b.inner or a.ret != b.ret) return false;
+            if (a.ok != b.ok or a.err != b.err) return false;
             if (a.params.len != b.params.len) return false;
             for (a.params, b.params) |pa, pb| {
                 if (pa != pb) return false;
@@ -222,6 +232,10 @@ pub const TypePool = struct {
         return self.intern(.{ .kind = .optional, .inner = inner });
     }
 
+    pub fn result(self: *Self, ok: *Type, err: *Type) !*Type {
+        return self.intern(.{ .kind = .result, .ok = ok, .err = err });
+    }
+
     pub fn array(self: *Self, elem: *Type) !*Type {
         return self.intern(.{ .kind = .array, .elem = elem });
     }
@@ -259,6 +273,8 @@ pub const TypePool = struct {
             .kind = key.kind,
             .elem = key.elem,
             .inner = key.inner,
+            .ok = key.ok,
+            .err = key.err,
             .params = key.params,
             .ret = key.ret,
             .name = key.name,

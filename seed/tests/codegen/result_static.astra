@@ -1,0 +1,23 @@
+// DEC-056: Result<T, E> through the C backend.
+// EXPECT: 8
+// EXPECT: bad
+// EXPECT: 3
+fn parse(x: i32) -> Result<i32, string> {
+    if x < 0 {
+        return err("bad")
+    }
+    return ok(x * 2)
+}
+fn main() {
+    let a = parse(4)
+    match a {
+        ok(v) => print(v),
+        err(e) => print(e),
+    }
+    let b = parse(-1)
+    match b {
+        ok(v) => print(v),
+        err(e) => print(e),
+    }
+    print(parse(-1) ?? 3)
+}

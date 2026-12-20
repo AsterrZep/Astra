@@ -81,7 +81,18 @@ fn isPairPayload(ty: Ty) bool {
 /// `.arr_` y `payload_inner` el tipo de sus elementos — es lo que el binding
 /// de `match some(x)` y `?` necesitan para que `x[0]` funcione. Sólo se
 /// propaga UNA capa (a[0][1] sigue rechazado, como documenta AGENTS.md).
-const Val = struct { ref: c.LLVMValueRef, ty: Ty, payload_ty: ?Ty = null, payload_inner: ?Ty = null, sname: ?[]const u8 = null };
+const Val = struct {
+    ref: c.LLVMValueRef,
+    ty: Ty,
+    payload_ty: ?Ty = null,
+    payload_inner: ?Ty = null,
+    sname: ?[]const u8 = null,
+    // DEC-056: Result<T, E> carries the E shape alongside the ok payload so
+    // `match err(e)` can bind `e` with its declared type.
+    err_payload_ty: ?Ty = null,
+    err_payload_inner: ?Ty = null,
+    err_sname: ?[]const u8 = null,
+};
 
 const FnInfo = struct {
     val: c.LLVMValueRef,
@@ -99,6 +110,9 @@ const FnInfo = struct {
     /// Nombre de struct si el retorno es `struct_` (resultado de una
     /// llamada dinámica vía `fn_` conserva su forma para el acceso a campo).
     ret_sname: ?[]const u8 = null,
+    ret_err_ty: ?Ty = null,
+    ret_err_payload_inner: ?Ty = null,
+    ret_err_sname: ?[]const u8 = null,
     /// Tipos declarados de los parámetros (M6.c): el sitio de llamada coacciona
     /// cada argumento a la forma declarada — un par `T?` escalar viaja como par
     /// y una caja cargada de un contenedor se desempaqueta antes de entrar.
@@ -107,8 +121,8 @@ const FnInfo = struct {
 
 const ParamInfo = struct { ty: Ty, payload: ?Ty = null, payload_inner: ?Ty = null };
 
-const GlobalInfo = struct { val: c.LLVMValueRef, ty: Ty, payload_ty: ?Ty = null, payload_inner: ?Ty = null, sname: ?[]const u8 = null };
-const Local = struct { alloca: c.LLVMValueRef, ty: Ty, payload_ty: ?Ty = null, payload_inner: ?Ty = null, sname: ?[]const u8 = null };
+const GlobalInfo = struct { val: c.LLVMValueRef, ty: Ty, payload_ty: ?Ty = null, payload_inner: ?Ty = null, sname: ?[]const u8 = null, err_payload_ty: ?Ty = null, err_payload_inner: ?Ty = null, err_sname: ?[]const u8 = null };
+const Local = struct { alloca: c.LLVMValueRef, ty: Ty, payload_ty: ?Ty = null, payload_inner: ?Ty = null, sname: ?[]const u8 = null, err_payload_ty: ?Ty = null, err_payload_inner: ?Ty = null, err_sname: ?[]const u8 = null };
 /// Local con dueño (parámetro, `let`, binding de match o variable de `for`):
 /// su alloca guarda una referencia y el frame la libera al salir. Las allocas
 /// se crean una vez por emisión; en bucles el store libera el valor anterior.
@@ -1079,6 +1093,9 @@ pub const Emitter = struct {
         var ret_payload: ?Ty = null;
         var ret_payload_inner: ?Ty = null;
         var ret_sname: ?[]const u8 = null;
+        var ret_err_ty: ?Ty = null;
+        var ret_err_payload_inner: ?Ty = null;
+        var ret_err_sname: ?[]const u8 = null;
         if (fd.ret) |ri| {
             const at = self.annotTy(ri) orelse
                 return self.unsupported(ri, "non-scalar return type");
@@ -1087,6 +1104,9 @@ pub const Emitter = struct {
             ret_payload = at.payload;
             ret_payload_inner = at.payload_inner;
             ret_sname = at.sname;
+            ret_err_ty = at.err_ty;
+            ret_err_payload_inner = at.err_payload_inner;
+            ret_err_sname = at.err_sname;
         } else if (self.inferFnRet(fd)) |inf| {
             // El checker tipa void un `fn` sin `->`, pero el VM devuelve el
             // valor de `return`/tail: la firma LLVM tiene que reflejarlo para
@@ -1100,7 +1120,7 @@ pub const Emitter = struct {
         const fty = c.LLVMFunctionType(ret_ty, &pbuf, @intCast(param_items.len + 1), 0);
         const mangled = std.fmt.allocPrintSentinel(self.a, "astra_fn_{s}", .{fd.name}, 0) catch @panic("OOM");
         const fnv = c.LLVMAddFunction(self.mod, mangled, fty);
-        self.fns.put(fd.name, .{ .val = fnv, .fty = fty, .returns_value = ret_m0 != null, .ret_ty = ret_m0, .ret_payload = ret_payload, .ret_payload_inner = ret_payload_inner, .ret_sname = ret_sname, .params = panns }) catch @panic("OOM");
+        self.fns.put(fd.name, .{ .val = fnv, .fty = fty, .returns_value = ret_m0 != null, .ret_ty = ret_m0, .ret_payload = ret_payload, .ret_payload_inner = ret_payload_inner, .ret_sname = ret_sname, .ret_err_ty = ret_err_ty, .ret_err_payload_inner = ret_err_payload_inner, .ret_err_sname = ret_err_sname, .params = panns }) catch @panic("OOM");
     }
 
     fn declareGlobal(self: *Emitter, idx: u32) void {
@@ -1138,7 +1158,7 @@ pub const Emitter = struct {
         // Forma del retorno (M6.c): `return`, la cola y la propagación de `?`
         // coaccionan a par o caja según la firma declarada/inferida.
         self.cur_ret = if (info.returns_value)
-            .{ .ty = info.ret_ty.?, .payload = info.ret_payload, .payload_inner = info.ret_payload_inner, .sname = info.ret_sname }
+            .{ .ty = info.ret_ty.?, .payload = info.ret_payload, .payload_inner = info.ret_payload_inner, .sname = info.ret_sname, .err_ty = info.ret_err_ty, .err_payload_inner = info.ret_err_payload_inner, .err_sname = info.ret_err_sname }
         else
             null;
         const entry = c.LLVMAppendBasicBlockInContext(self.ctx, info.val, "entry");
@@ -1166,7 +1186,7 @@ pub const Emitter = struct {
             // (c.2) la referencia poseída es la de su payload.
             if (self.rcRef(parg, at.ty, at.payload)) |pr| self.emitRetainRef(pr);
             self.trackOwned(alloca, at.ty, at.payload);
-            self.addLocal(p.name, alloca, at.ty, at.payload, at.payload_inner, at.sname);
+            self.addLocal(p.name, alloca, at.ty, at.payload, at.payload_inner, at.sname, at.err_ty, at.err_payload_inner, at.err_sname);
         }
         const body_val = self.emitBlockValue(fd.body);
         if (!self.isTerminated()) {
@@ -1316,7 +1336,7 @@ pub const Emitter = struct {
             _ = c.LLVMBuildStore(self.builder, parg, alloca);
             if (self.rcRef(parg, at.ty, at.payload)) |pr| self.emitRetainRef(pr);
             self.trackOwned(alloca, at.ty, at.payload);
-            self.addLocal(p.name, alloca, at.ty, at.payload, at.payload_inner, at.sname);
+            self.addLocal(p.name, alloca, at.ty, at.payload, at.payload_inner, at.sname, at.err_ty, at.err_payload_inner, at.err_sname);
         }
         const body_val = self.emitBlockValue(l.body);
         if (!self.isTerminated()) {
@@ -2063,7 +2083,7 @@ pub const Emitter = struct {
             // `let x: T?` sin valor: caja NULL / par `none` — el nil del VM.
             _ = c.LLVMBuildStore(self.builder, self.zeroInit(ann.ty), alloca);
             self.trackOwned(alloca, ann.ty, ann.payload);
-            self.addLocal(vd.name, alloca, ann.ty, ann.payload, ann.payload_inner, ann.sname);
+            self.addLocal(vd.name, alloca, ann.ty, ann.payload, ann.payload_inner, ann.sname, ann.err_ty, ann.err_payload_inner, ann.err_sname);
             return;
         }
         const vi = vd.value.?;
@@ -2079,6 +2099,9 @@ pub const Emitter = struct {
         const payload = if (ann) |at| (at.payload orelse val0.payload_ty) else val0.payload_ty;
         const payload_inner = if (ann) |at| (at.payload_inner orelse val0.payload_inner) else val0.payload_inner;
         const sname = if (ann) |at| (at.sname orelse val0.sname) else val0.sname;
+        const err_payload_ty = if (ann) |at| (at.err_ty orelse val0.err_payload_ty) else val0.err_payload_ty;
+        const err_payload_inner = if (ann) |at| (at.err_payload_inner orelse val0.err_payload_inner) else val0.err_payload_inner;
+        const err_sname = if (ann) |at| (at.err_sname orelse val0.err_sname) else val0.err_sname;
         const alloca = self.buildAlloca(self.llvmTy(ty));
         // M6.c: `let x: i32? = none` (caja NULL) y `let x: i32? = arr[0]`
         // coaccionan a la forma del slot; un `let x = some(1)` sin anotación
@@ -2086,7 +2109,7 @@ pub const Emitter = struct {
         const val = self.coerceVal(val0, ty, payload, idx) orelse return;
         self.emitStoreOwned(alloca, val);
         self.trackOwned(alloca, ty, payload);
-        self.addLocal(vd.name, alloca, ty, payload, payload_inner, sname);
+        self.addLocal(vd.name, alloca, ty, payload, payload_inner, sname, err_payload_ty, err_payload_inner, err_sname);
     }
 
     fn emitReturn(self: *Emitter, idx: u32) void {
@@ -2229,7 +2252,7 @@ pub const Emitter = struct {
         const var_alloca = self.buildAlloca(self.llvmTy(elem_ty));
         self.emitStoreOwned(var_alloca, .{ .ref = cur, .ty = elem_ty });
         self.trackOwned(var_alloca, elem_ty, null);
-        self.addLocal(fe.var_name, var_alloca, elem_ty, null, null, null);
+        self.addLocal(fe.var_name, var_alloca, elem_ty, null, null, null, null, null, null);
         self.loops.append(self.a, .{ .break_bb = exit_bb, .continue_bb = cont_bb }) catch @panic("OOM");
         _ = self.emitBlockValue(fe.body);
         _ = self.loops.pop();
@@ -2647,7 +2670,7 @@ pub const Emitter = struct {
                 const alloca = self.buildAlloca(self.llvmTy(tv.ty));
                 self.emitStoreOwned(alloca, tv);
                 self.trackOwned(alloca, tv.ty, tv.payload_ty);
-                self.addLocal(name, alloca, tv.ty, tv.payload_ty, tv.payload_inner, tv.sname);
+                self.addLocal(name, alloca, tv.ty, tv.payload_ty, tv.payload_inner, tv.sname, tv.err_payload_ty, tv.err_payload_inner, tv.err_sname);
             },
             .pattern_wildcard => {},
             .pattern_builtin_variant => |bv| {
@@ -2659,22 +2682,25 @@ pub const Emitter = struct {
                             self.unsupported(pi, "payload pattern requires an Option/Result target");
                             return;
                         }
-                        const pty = tv.payload_ty orelse {
+                        const is_err_arm = bv.kind == .err and tv.err_payload_ty != null;
+                        const pty = (if (is_err_arm) tv.err_payload_ty else tv.payload_ty) orelse {
                             self.unsupported(pi, "cannot infer the payload type of this pattern");
                             return;
                         };
+                        const p_inner = if (is_err_arm) tv.err_payload_inner else tv.payload_inner;
+                        const p_sname = if (is_err_arm) tv.err_sname else tv.sname;
                         // Par (M6.c): el payload sale del extractvalue; caja:
                         // load del slot 8 — sólo en el camino coincidente.
                         // M13: el elemento del payload (arrays) viaja en
                         // tv.payload_inner — es lo que `x[0]` necesita.
                         const pv: Val = if (tv.ty == .pair_)
-                            .{ .ref = self.fromBits(c.LLVMBuildExtractValue(self.builder, tv.ref, 1, ""), pty), .ty = pty, .payload_ty = tv.payload_inner }
+                            .{ .ref = self.fromBits(c.LLVMBuildExtractValue(self.builder, tv.ref, 1, ""), pty), .ty = pty, .payload_ty = p_inner }
                         else
-                            .{ .ref = self.loadBoxPayload(tv.ref, pty), .ty = pty, .payload_ty = tv.payload_inner };
+                            .{ .ref = self.loadBoxPayload(tv.ref, pty), .ty = pty, .payload_ty = p_inner };
                         const alloca = self.buildAlloca(self.llvmTy(pty));
                         self.emitStoreOwned(alloca, pv);
                         self.trackOwned(alloca, pty, null);
-                        self.addLocal(name, alloca, pty, tv.payload_inner, null, tv.sname);
+                        self.addLocal(name, alloca, pty, p_inner, null, p_sname, null, null, null);
                     },
                     // Literal (`some(1)`): no vincula nada — el test ya
                     // comparó el payload. Anidados siguen sin soporte.
@@ -2709,7 +2735,7 @@ pub const Emitter = struct {
                             const alloca = self.buildAlloca(self.llvmTy(ft));
                             self.emitStoreOwned(alloca, .{ .ref = pv, .ty = ft });
                             self.trackOwned(alloca, ft, vl.fields[i].payload);
-                            self.addLocal(name, alloca, ft, vl.fields[i].payload, vl.fields[i].payload_inner, vl.fields[i].sname);
+                            self.addLocal(name, alloca, ft, vl.fields[i].payload, vl.fields[i].payload_inner, vl.fields[i].sname, null, null, null);
                         },
                         else => {
                             self.unsupported(bn, "nested payload pattern");
@@ -2914,7 +2940,7 @@ pub const Emitter = struct {
     }
     fn emitIdent(self: *Emitter, idx: u32, name: []const u8) ?Val {
         if (self.lookupLocal(name)) |l| {
-            return .{ .ref = c.LLVMBuildLoad2(self.builder, self.llvmTy(l.ty), l.alloca, ""), .ty = l.ty, .payload_ty = l.payload_ty, .payload_inner = l.payload_inner, .sname = l.sname };
+            return .{ .ref = c.LLVMBuildLoad2(self.builder, self.llvmTy(l.ty), l.alloca, ""), .ty = l.ty, .payload_ty = l.payload_ty, .payload_inner = l.payload_inner, .sname = l.sname, .err_payload_ty = l.err_payload_ty, .err_payload_inner = l.err_payload_inner, .err_sname = l.err_sname };
         }
         // Captura de closure: los parámetros siempre sombrean (el scope de
         // locales se busca primero), luego la pila de envs de las lambdas.
@@ -2924,7 +2950,7 @@ pub const Emitter = struct {
             return .{ .ref = self.fromBits(bits, cp.ty), .ty = cp.ty, .payload_ty = cp.payload_ty, .payload_inner = cp.payload_inner, .sname = cp.sname };
         }
         if (self.globals.get(name)) |g| {
-            return .{ .ref = c.LLVMBuildLoad2(self.builder, self.llvmTy(g.ty), g.val, ""), .ty = g.ty, .payload_ty = g.payload_ty, .payload_inner = g.payload_inner, .sname = g.sname };
+            return .{ .ref = c.LLVMBuildLoad2(self.builder, self.llvmTy(g.ty), g.val, ""), .ty = g.ty, .payload_ty = g.payload_ty, .payload_inner = g.payload_inner, .sname = g.sname, .err_payload_ty = g.err_payload_ty, .err_payload_inner = g.err_payload_inner, .err_sname = g.err_sname };
         }
         // Función nombrada usada como valor (argumento, asignación…): se
         // empaqueta en el mismo objeto { code, env = NULL } que una lambda.
@@ -3285,7 +3311,7 @@ pub const Emitter = struct {
                 self.emitDepthPop();
                 if (info.returns_value) {
                     if (self.rcRef(rv, info.ret_ty.?, info.ret_payload)) |tr| self.emitTmpPush(tr);
-                    return .{ .ref = rv, .ty = info.ret_ty.?, .payload_ty = info.ret_payload, .payload_inner = info.ret_payload_inner, .sname = info.ret_sname };
+                    return .{ .ref = rv, .ty = info.ret_ty.?, .payload_ty = info.ret_payload, .payload_inner = info.ret_payload_inner, .sname = info.ret_sname, .err_payload_ty = info.ret_err_ty, .err_payload_inner = info.ret_err_payload_inner, .err_sname = info.ret_err_sname };
                 }
                 return null;
             },
@@ -3378,7 +3404,7 @@ pub const Emitter = struct {
         self.emitDepthPop();
         if (info.returns_value) {
             if (self.rcRef(rv, info.ret_ty.?, info.ret_payload)) |tr| self.emitTmpPush(tr);
-            return .{ .ref = rv, .ty = info.ret_ty.?, .payload_ty = info.ret_payload, .payload_inner = info.ret_payload_inner, .sname = info.ret_sname };
+            return .{ .ref = rv, .ty = info.ret_ty.?, .payload_ty = info.ret_payload, .payload_inner = info.ret_payload_inner, .sname = info.ret_sname, .err_payload_ty = info.ret_err_ty, .err_payload_inner = info.ret_err_payload_inner, .err_sname = info.ret_err_sname };
         }
         return null;
     }
@@ -4696,8 +4722,8 @@ pub const Emitter = struct {
         return null;
     }
 
-    fn addLocal(self: *Emitter, name: []const u8, alloca: c.LLVMValueRef, ty: Ty, payload_ty: ?Ty, payload_inner: ?Ty, sname: ?[]const u8) void {
-        self.scopes.items[self.scopes.items.len - 1].put(name, .{ .alloca = alloca, .ty = ty, .payload_ty = payload_ty, .payload_inner = payload_inner, .sname = sname }) catch @panic("OOM");
+    fn addLocal(self: *Emitter, name: []const u8, alloca: c.LLVMValueRef, ty: Ty, payload_ty: ?Ty, payload_inner: ?Ty, sname: ?[]const u8, err_payload_ty: ?Ty, err_payload_inner: ?Ty, err_sname: ?[]const u8) void {
+        self.scopes.items[self.scopes.items.len - 1].put(name, .{ .alloca = alloca, .ty = ty, .payload_ty = payload_ty, .payload_inner = payload_inner, .sname = sname, .err_payload_ty = err_payload_ty, .err_payload_inner = err_payload_inner, .err_sname = err_sname }) catch @panic("OOM");
     }
 
     fn varDeclOf(self: *Emitter, idx: u32) ast.VarDecl {
@@ -5006,7 +5032,7 @@ pub const Emitter = struct {
         }
     }
 
-    const Annot = struct { ty: Ty, payload: ?Ty = null, payload_inner: ?Ty = null, sname: ?[]const u8 = null };
+    const Annot = struct { ty: Ty, payload: ?Ty = null, payload_inner: ?Ty = null, sname: ?[]const u8 = null, err_ty: ?Ty = null, err_payload_inner: ?Ty = null, err_sname: ?[]const u8 = null };
 
     /// Anotación de un opcional `T?` (M6.c): payload de par (escalares y
     /// string, c.2) → par en SSA (`pair_`, sin heap); el resto de payloads
@@ -5048,6 +5074,15 @@ pub const Emitter = struct {
         const ri = self.resolveAliasNode(ni);
         switch (self.tree.node(ri)) {
             .type_ident => |t| {
+                // DEC-056: Result<T, E> travels as a boxed tagged value in
+                // the LLVM ABI; the ok payload type is what `?`/match unwrap.
+                if (std.mem.eql(u8, t.name, "Result")) {
+                    const gargs = self.tree.extraSlice(t.generics);
+                    if (gargs.len != 2) return null;
+                    const ok_at = self.annotTy(gargs[0]) orelse return null;
+                    const err_at = self.annotTy(gargs[1]) orelse return null;
+                    return .{ .ty = .boxed_, .payload = ok_at.ty, .payload_inner = ok_at.payload, .sname = ok_at.sname, .err_ty = err_at.ty, .err_payload_inner = err_at.payload, .err_sname = err_at.sname };
+                }
                 // Nombre de un struct declarado → su layout (M2.b); de un
                 // enum declarado → valor de enum (M2.c). Un `Box<i32>` ya
                 // resuelto por el checker trae el nombre de instancia.
