@@ -16,8 +16,7 @@ fn main() {
     let r = ok(42);
     match r {
         ok(a) => print(a * 2),
-        err(e) => print(e + 1),
-        none => print(0)
+        err(_) => print(0)
     }
     let o: i32? = some(42);
     match o {

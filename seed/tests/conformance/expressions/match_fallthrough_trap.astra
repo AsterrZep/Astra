@@ -1,12 +1,10 @@
-// Backstop of the exhaustiveness checker (audit §3.8): statically the
-// optional target is covered by some + none, but Tier-2 aliasing lets an
-// `ok`-tagged value flow where `some` was expected — the tag test slips
-// both arms at run time. The old fallback yielded a nil under an i32
-// promise; OPCODE_MATCH_NONE now aborts with position, identically on the
-// VM, the C backend and zig.
-// EXPECT-RUNTIME-ERROR: no match arm matched
+// DEC-056: Result and Option are distinct static types; the old Tier-2
+// aliasing that reached MATCH_NONE is now rejected (ui/result_option_confusion).
+// EXPECT: 7
 fn main() {
-    let o = ok(7);
-    let r = match o { some(v) => v, none => 0 };
-    print(r)
+    let o: i32? = some(7);
+    match o {
+        some(v) => print(v),
+        none => print(0),
+    }
 }

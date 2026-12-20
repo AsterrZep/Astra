@@ -408,6 +408,10 @@ pub const TypeChecker = struct {
         return self.pool.optional(inner) catch @panic("OOM");
     }
 
+    fn newResult(self: *TypeChecker, ok: *Type, err: *Type) *Type {
+        return self.pool.result(ok, err) catch @panic("OOM");
+    }
+
     fn newArray(self: *TypeChecker, elem: *Type) *Type {
         return self.pool.array(elem) catch @panic("OOM");
     }
@@ -756,6 +760,16 @@ pub const TypeChecker = struct {
                 if (std.mem.eql(u8, name, "u16")) break :blk self.newType(.uint16);
                 if (std.mem.eql(u8, name, "f64")) break :blk self.newType(.float);
                 if (std.mem.eql(u8, name, "string")) break :blk self.newType(.string);
+                // DEC-056: built-in Result<T, E> keeps ok/err payloads apart.
+                if (std.mem.eql(u8, name, "Result")) {
+                    const gargs = self.tree.extraSlice(t.generics);
+                    if (gargs.len != 2) break :blk self.errorType(loc, "Result requires 2 type arguments", .{});
+                    const okt = self.resolveTypeNode(gargs[0]);
+                    if (isErrorType(okt)) break :blk okt;
+                    const errt = self.resolveTypeNode(gargs[1]);
+                    if (isErrorType(errt)) break :blk errt;
+                    break :blk self.newResult(okt, errt);
+                }
                 // `Name<args...>` in type position (Phase 2.4 step 3b):
                 // resolve the arguments and materialize the instance.
                 if (t.generics.len > 0) break :blk self.resolveTypeWithArgs(i, loc, name);
@@ -954,6 +968,15 @@ pub const TypeChecker = struct {
             .string => .{ .type_ident = .{ .name = "string" } },
             .struct_, .enum_ => .{ .type_ident = .{ .name = t.name } },
             .optional => .{ .type_optional = self.typeNodeFor(t.inner.?, loc) orelse return null },
+            .result => blk: {
+                const okn = self.typeNodeFor(t.ok.?, loc) orelse return null;
+                const errn = self.typeNodeFor(t.err.?, loc) orelse return null;
+                var args = self.a.alloc(u32, 2) catch @panic("OOM");
+                args[0] = okn;
+                args[1] = errn;
+                const list = self.tree.addExtra(args) catch @panic("OOM");
+                break :blk .{ .type_ident = .{ .name = "Result", .generics = list } };
+            },
             .array => blk: {
                 const el = self.typeNodeFor(t.elem.?, loc) orelse return null;
                 break :blk .{ .type_array = .{ .elem = el, .size = null } };
@@ -1111,6 +1134,12 @@ pub const TypeChecker = struct {
                 if (inner == ty.inner) return ty;
                 return self.newOptional(inner.?);
             },
+            .result => {
+                const ok = self.typeSubst(ty.ok, fn_idx, env);
+                const er = self.typeSubst(ty.err, fn_idx, env);
+                if (ok == ty.ok and er == ty.err) return ty;
+                return self.newResult(ok.?, er.?);
+            },
             .array => {
                 const elem = self.typeSubst(ty.elem, fn_idx, env);
                 if (elem == ty.elem) return ty;
@@ -1155,6 +1184,10 @@ pub const TypeChecker = struct {
         }
         if (template.kind == .optional and arg.kind == .optional)
             return self.unifyBind(template.inner.?, arg.inner.?, fn_idx, env);
+        if (template.kind == .result and arg.kind == .result) {
+            if (self.unifyBind(template.ok.?, arg.ok.?, fn_idx, env)) |f| return f;
+            return self.unifyBind(template.err.?, arg.err.?, fn_idx, env);
+        }
         if (template.kind == .array and arg.kind == .array)
             return self.unifyBind(template.elem.?, arg.elem.?, fn_idx, env);
         if (template.kind == .fn_type and arg.kind == .fn_type) {
@@ -1769,12 +1802,12 @@ pub const TypeChecker = struct {
         return self.newType(.void);
     }
 
-    fn checkPattern(self: *TypeChecker, pat_idx: u32, target: *Type, has_wildcard: *bool, covered: []bool) void {
+    fn checkPattern(self: *TypeChecker, pat_idx: u32, target: *Type, has_wildcard: *bool, covered: []bool, coalesce: bool) void {
         const pat = self.tree.node(pat_idx);
         switch (pat) {
             .pattern_wildcard => has_wildcard.* = true,
             .pattern_or => |alts| {
-                for (self.tree.extraSlice(alts)) |alt| self.checkPattern(alt, target, has_wildcard, covered);
+                for (self.tree.extraSlice(alts)) |alt| self.checkPattern(alt, target, has_wildcard, covered, coalesce);
             },
             .field_access => |fa| {
                 const obj = self.tree.node(fa.object);
@@ -1860,6 +1893,20 @@ pub const TypeChecker = struct {
                 }
             },
             .pattern_builtin_variant => |bv| {
+                if (target.kind == .result) {
+                    if ((bv.kind == .some or bv.kind == .none) and !coalesce) {
+                        self.errFmt(self.tree.loc(pat_idx), "match pattern is not valid for Result", .{});
+                        return;
+                    }
+                    const is_ok = bv.kind == .ok or bv.kind == .some;
+                    if (covered.len >= 2) covered[if (is_ok) 0 else 1] = true;
+                    if (bv.payload) |p| {
+                        const pt: *Type = if (is_ok) target.ok.? else target.err.?;
+                        var payload_wildcard = false;
+                        self.checkPattern(p, pt, &payload_wildcard, covered, coalesce);
+                    }
+                    return;
+                }
                 if (bv.kind == .none) {
                     // none covers the absence slot of an optional target
                     // (audit §3.4, mirror of the seed).
@@ -1880,7 +1927,7 @@ pub const TypeChecker = struct {
                     // A wildcard inside a payload (`err(_)`) does not make the
                     // whole match exhaustive; only a top-level `_` does.
                     var payload_wildcard = false;
-                    self.checkPattern(p, pt, &payload_wildcard, covered);
+                    self.checkPattern(p, pt, &payload_wildcard, covered, coalesce);
                 }
             },
             else => self.errFmt(self.tree.loc(pat_idx), "unsupported pattern in match arm", .{}),
@@ -1902,7 +1949,7 @@ pub const TypeChecker = struct {
         const coalesce = self.matchIsCoalesce(m);
         const target = self.checkNode(m.target);
         if (isErrorType(target)) return target;
-        if (coalesce and target.kind != .optional) {
+        if (coalesce and target.kind != .optional and target.kind != .result) {
             return self.errorType(loc, "?? operator requires Result or Option, got {s}", .{target.kind.name()});
         }
 
@@ -1912,7 +1959,7 @@ pub const TypeChecker = struct {
         // an i32 promise (audit §3.4, mirror of the seed).
         const covered_n: usize = if (target.kind == .enum_)
             target.variants.len
-        else if (target.kind == .optional)
+        else if (target.kind == .optional or target.kind == .result)
             2
         // bool has a finite, enumerable space too: slot 0 = false,
         // slot 1 = true (audit §3.8). Scalars get no slots: infinite
@@ -1937,7 +1984,7 @@ pub const TypeChecker = struct {
             var guard_wildcard = false;
             const wc: *bool = if (arm.guard != null) &guard_wildcard else &has_wildcard;
             const cov: []bool = if (arm.guard != null) covered[0..0] else covered[0..covered_n];
-            self.checkPattern(arm.pattern, target, wc, cov);
+            self.checkPattern(arm.pattern, target, wc, cov, coalesce);
             // An unguarded bare binding matches every value, like `_`.
             if (arm.guard == null and isTag(self.tree.node(arm.pattern), .pattern_bind))
                 has_wildcard = true;
@@ -1973,6 +2020,9 @@ pub const TypeChecker = struct {
         } else if (!has_wildcard and target.kind == .optional) {
             if (!covered[0]) self.errFmt(loc, "non-exhaustive match: missing payload arm (some/ok/err)", .{});
             if (!covered[1]) self.errFmt(loc, "non-exhaustive match: missing 'none' arm", .{});
+        } else if (!has_wildcard and target.kind == .result) {
+            if (!covered[0]) self.errFmt(loc, "non-exhaustive match: missing 'ok' arm", .{});
+            if (!covered[1]) self.errFmt(loc, "non-exhaustive match: missing 'err' arm", .{});
         } else if (!has_wildcard and target.kind == .bool_) {
             if (!covered[0]) self.errFmt(loc, "non-exhaustive match: missing 'false' arm", .{});
             if (!covered[1]) self.errFmt(loc, "non-exhaustive match: missing 'true' arm", .{});
@@ -1995,9 +2045,9 @@ pub const TypeChecker = struct {
     fn tryCheckEnclosingReturn(self: *TypeChecker, loc: lexer.Loc) void {
         if (self.current_fn_return) |ret| {
             if (isErrorType(ret) or ret.kind == .unknown) return;
-            if (ret.kind == .optional) return;
+            if (ret.kind == .optional or ret.kind == .result) return;
         }
-        self.errFmt(loc, "? operator requires the enclosing function to return an optional type", .{});
+        self.errFmt(loc, "? operator requires the enclosing function to return Result or Option", .{});
     }
 
     fn checkReturn(self: *TypeChecker, value: ?u32, loc: lexer.Loc) *Type {
@@ -2493,12 +2543,12 @@ pub const TypeChecker = struct {
             .ok_expr => |v| blk: {
                 const inner = self.checkNode(v);
                 if (isErrorType(inner)) break :blk inner;
-                break :blk self.newOptional(inner);
+                break :blk self.newResult(inner, self.newType(.unknown));
             },
             .err_expr => |v| blk: {
                 const inner = self.checkNode(v);
                 if (isErrorType(inner)) break :blk inner;
-                break :blk self.newOptional(inner);
+                break :blk self.newResult(self.newType(.unknown), inner);
             },
             .try_expr => |v| blk: {
                 const inner = self.checkNode(v);
@@ -2510,12 +2560,12 @@ pub const TypeChecker = struct {
                 // literal types as nil, not `T?`, so `none?` is rejected
                 // too: propagate absence through a typed optional or
                 // `return none`.
-                if (inner.kind != .optional and inner.kind != .param) {
+                if (inner.kind != .optional and inner.kind != .result and inner.kind != .param) {
                     self.errFmt(loc, "? operator requires Result or Option, got {s}", .{inner.kind.name()});
                     break :blk inner;
                 }
                 self.tryCheckEnclosingReturn(loc);
-                break :blk if (inner.kind == .optional) inner.inner.? else inner;
+                break :blk if (inner.kind == .optional) inner.inner.? else if (inner.kind == .result) inner.ok.? else inner;
             },
             .range_expr => self.errorType(loc, "range expression is only valid as a for-loop iterator", .{}),
             .field_access => |fa| self.checkFieldAccess(fa.object, fa.field, loc),
@@ -3446,6 +3496,13 @@ fn mangleTypeStr(t: *Type, buf: []u8, pos0: usize) ?usize {
             if (!bufPut(buf, &pos, "?")) return null;
             pos = mangleTypeStr(t.inner.?, buf, pos) orelse return null;
         },
+        .result => {
+            if (!bufPut(buf, &pos, "Result<")) return null;
+            pos = mangleTypeStr(t.ok.?, buf, pos) orelse return null;
+            if (!bufPut(buf, &pos, ",")) return null;
+            pos = mangleTypeStr(t.err.?, buf, pos) orelse return null;
+            if (!bufPut(buf, &pos, ">")) return null;
+        },
         .array => {
             if (!bufPut(buf, &pos, "[")) return null;
             pos = mangleTypeStr(t.elem.?, buf, pos) orelse return null;
@@ -3465,6 +3522,7 @@ fn typeMentionsParamOf(t: ?*Type, fn_idx: u32) bool {
     switch (ty.kind) {
         .param => return ty.owner == fn_idx,
         .optional => return typeMentionsParamOf(ty.inner, fn_idx),
+        .result => return typeMentionsParamOf(ty.ok, fn_idx) or typeMentionsParamOf(ty.err, fn_idx),
         .array => return typeMentionsParamOf(ty.elem, fn_idx),
         .fn_type => {
             for (ty.params) |p| {

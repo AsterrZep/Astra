@@ -1,0 +1,39 @@
+// DEC-056: Result<T, E> keeps ok/err payload types apart and works with
+// match, `?` propagation and `??` coalescing.
+// EXPECT: ok(8)
+// EXPECT: 8
+// EXPECT: neg
+// EXPECT: 8
+// EXPECT: 7
+// EXPECT: ok(9)
+// EXPECT: err(neg)
+// EXPECT: 5
+fn parse(x: i32) -> Result<i32, string> {
+    if x < 0 {
+        return err("neg")
+    }
+    return ok(x * 2)
+}
+fn wrap(x: i32) -> Result<i32, string> {
+    let v = parse(x)?
+    return ok(v + 1)
+}
+fn main() {
+    let a = parse(4)
+    print(a)
+    match a {
+        ok(v) => print(v),
+        err(e) => print(e),
+    }
+    let b = parse(-1)
+    match b {
+        ok(v) => print(v),
+        err(e) => print(e),
+    }
+    print(parse(4) ?? 0)
+    print(parse(-1) ?? 7)
+    print(wrap(4))
+    print(wrap(-1))
+    let c: Result<i32, string> = ok(5)
+    print(c ?? 9)
+}

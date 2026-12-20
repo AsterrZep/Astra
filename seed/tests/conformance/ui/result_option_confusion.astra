@@ -1,0 +1,7 @@
+// DEC-056: `ok` is a Result, not an Option: it cannot flow into a typed
+// optional, so the old Tier-2 aliasing that reached MATCH_NONE is rejected.
+// EXPECT-ERROR: type mismatch: variable 'o' declared as optional but initialized with Result
+fn main() {
+    let o: i32? = ok(7);
+    print(o)
+}
