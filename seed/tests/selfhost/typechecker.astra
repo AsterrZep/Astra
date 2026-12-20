@@ -111,6 +111,7 @@ fn tc_kname(k: i64) -> string {
     if k == 11 { return "integer literal"; }
     if k == 12 { return "array"; }
     if k == 13 { return "optional"; }
+    if k == 18 { return "Result"; }
     if k == 14 { return "fn"; }
     if k == 15 { return "struct"; }
     if k == 16 { return "enum"; }
@@ -176,7 +177,7 @@ fn tc_eq(a: i64, b: i64) -> bool {
     if ka == 12 {
         return tc_eq(tcv_tps.a[a], tcv_tps.a[b]);
     }
-    if ka == 13 {
+    if ka == 13 || ka == 18 {
         return tc_eq(tcv_tps.a[a], tcv_tps.a[b]);
     }
     if ka == 14 {
@@ -475,17 +476,23 @@ fn tc_optional(inner: i64) -> i64 {
     n
 }
 
+fn tc_result(inner: i64) -> i64 {
+    let n = tc_mk(18);
+    tcv_tps.a[n] = inner;
+    n
+}
+
 // try_check_enclosing_return (typechecker.c:2696): `expr?` desenrolla el
 // frame — el retorno anotado debe poder llevar la ausencia.
 fn tc_try_check_ret(node: i64) {
     let ret = tcv_ret;
     if ret != 0 {
         let k = tcv_tps.kind[ret];
-        if k == 17 || k == 10 || k == 13 {
+        if k == 17 || k == 10 || k == 13 || k == 18 {
             return;
         }
     }
-    tc_err(node, "? operator requires the enclosing function to return an optional type");
+    tc_err(node, "? operator requires the enclosing function to return Result or Option");
 }
 
 // ---------- expresiones (clones de typechecker.c §5) ----------
@@ -789,11 +796,16 @@ fn tc_expr(node: i64) -> i64 {
         return tc_lambda(node);
     }
 
-    if lab == "SomeExpr" || lab == "OkExpr" || lab == "ErrExpr" {
-        // typechecker.c:3765-3782: optional(envolvente del payload)
+    if lab == "SomeExpr" {
         let inner = tc_expr(tree.first[node]);
         if tc_is_error(tcv_tps.kind[inner]) { return inner; }
         return tc_optional(inner);
+    }
+    if lab == "OkExpr" || lab == "ErrExpr" {
+        // DEC-056: ok/err carry the distinct Result<T,E> type.
+        let inner = tc_expr(tree.first[node]);
+        if tc_is_error(tcv_tps.kind[inner]) { return inner; }
+        return tc_result(inner);
     }
 
     if lab == "NoneExpr" {
@@ -804,7 +816,7 @@ fn tc_expr(node: i64) -> i64 {
         // typechecker.c:3784: sólo un valor tagged puede desenrollar
         let inner = tc_expr(tree.first[node]);
         if tc_is_error(tcv_tps.kind[inner]) { return inner; }
-        if tcv_tps.kind[inner] != 13 {
+        if tcv_tps.kind[inner] != 13 && tcv_tps.kind[inner] != 18 {
             tc_err(node, "? operator requires Result or Option, got " + tc_kname(tcv_tps.kind[inner]));
             return inner;
         }
@@ -1382,9 +1394,33 @@ fn tc_check_pattern(pat: i64, target: i64, covn: i64, mark: bool) -> i64 {
         return 0;
     }
     if lab == "PatternBuiltinVariant" {
-        // typechecker.c:2565: none no chequea el target; some/ok/err
-        // cubren el slot de payload y bajan con el tipo INTERNO.
+        // DEC-056: Result targets accept only ok/err; Option targets keep
+        // the some/none payload pair.
         let bvk = str_to_int(tc_payload(tree.text[pat]));
+        if tcv_tps.kind[target] == 18 {
+            if bvk != 0 && bvk != 1 {
+                tc_err(pat, "match pattern is not valid for Result");
+                return 0;
+            }
+            if mark && bvk == 0 && covn > 0 {
+                tcv_covered[0] = true;
+            }
+            if mark && bvk == 1 && covn > 1 {
+                tcv_covered[1] = true;
+            }
+            let payload = tree.first[pat];
+            if payload != 0 {
+                let mut pt: i64 = target;
+                if tcv_tps.a[target] != 0 {
+                    pt = tcv_tps.a[target];
+                }
+                let wc = tc_check_pattern(payload, pt, covn, mark);
+                if wc == 1 {
+                    return 1;
+                }
+            }
+            return 0;
+        }
         if bvk == 3 {
             if mark && tcv_tps.kind[target] == 13 && covn > 1 {
                 tcv_covered[1] = true;
@@ -1420,7 +1456,7 @@ fn tc_match(node: i64) -> i64 {
     let mut covn: i64 = 0;
     if tgt == 16 {
         covn = tcv_tps.a[target];
-    } else if tgt == 13 || tgt == 2 {
+    } else if tgt == 13 || tgt == 18 || tgt == 2 {
         covn = 2;
     }
     tcv_covered = [false];
@@ -1488,6 +1524,13 @@ fn tc_match(node: i64) -> i64 {
             }
             if covn > 1 && !tcv_covered[1] {
                 tc_err(node, "non-exhaustive match: missing 'none' arm");
+            }
+        } else if tgt == 18 {
+            if !tcv_covered[0] {
+                tc_err(node, "non-exhaustive match: missing 'ok' arm");
+            }
+            if covn > 1 && !tcv_covered[1] {
+                tc_err(node, "non-exhaustive match: missing 'err' arm");
             }
         } else if tgt == 2 {
             if !tcv_covered[0] {
